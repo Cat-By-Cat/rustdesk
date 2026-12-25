@@ -331,7 +331,7 @@ jobs:
         job:
           - {
               target: aarch64-apple-darwin,
-              os: "macos-15",
+              os: "macos-26",
               extra-build-args: "--screencapturekit",
               arch: aarch64,
               vcpkg-triplet: arm64-osx,
