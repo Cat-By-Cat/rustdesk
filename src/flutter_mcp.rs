@@ -24,6 +24,7 @@ use std::{
 
 // Results nobody collects, e.g. after a timeout, are dropped oldest first.
 const MAX_SCREENSHOTS: usize = 4;
+const MAX_PENDING_SCREENSHOTS: usize = 16;
 // A request's sid carries the session UUID and a request UUID, and the peer
 // echoes it.
 const MCP_REQUEST_SEPARATOR: char = '#';
@@ -47,6 +48,7 @@ pub(crate) fn set_enabled(on: bool) {
 
 lazy_static::lazy_static! {
     static ref SCREENSHOTS: Mutex<VecDeque<ScreenshotResponse>> = Default::default();
+    static ref PENDING_SCREENSHOT_SIDS: Mutex<VecDeque<String>> = Default::default();
 }
 
 #[derive(Default)]
@@ -628,6 +630,30 @@ pub fn screenshot_sid(session_id: &SessionID, request_id: &str) -> String {
 
 pub fn is_requested_screenshot(response: &ScreenshotResponse) -> bool {
     response.sid.contains(MCP_REQUEST_SEPARATOR)
+}
+
+pub fn register_screenshot_request(sid: &str) {
+    let mut pending = PENDING_SCREENSHOT_SIDS.lock().unwrap();
+    if pending.len() >= MAX_PENDING_SCREENSHOTS {
+        pending.pop_front();
+    }
+    pending.push_back(sid.to_owned());
+}
+
+pub fn should_store_screenshot(response: &ScreenshotResponse) -> bool {
+    if !is_requested_screenshot(response) {
+        return false;
+    }
+    let was_pending = {
+        let mut pending = PENDING_SCREENSHOT_SIDS.lock().unwrap();
+        if let Some(i) = pending.iter().position(|s| s == &response.sid) {
+            pending.remove(i);
+            true
+        } else {
+            false
+        }
+    };
+    was_pending || enabled()
 }
 
 pub fn store_screenshot(response: ScreenshotResponse) {
@@ -1375,6 +1401,30 @@ mod tests {
         assert!(!save_screenshot(&late, &path).unwrap().is_empty());
         assert_eq!(std::fs::read(&*path).unwrap(), b"other session");
         std::fs::remove_file(&*path).unwrap();
+    }
+
+    #[test]
+    fn stores_pending_screenshot_request_when_mcp_disabled() {
+        let prev = enabled();
+        ENABLED.store(false, Ordering::SeqCst);
+        let session_id = SessionID::new_v4();
+        let requested_sid = screenshot_sid(&session_id, "thumb-req");
+        let unsolicited_sid = screenshot_sid(&session_id, "unsolicited");
+        let requested = ScreenshotResponse {
+            sid: requested_sid.clone(),
+            ..Default::default()
+        };
+        let unsolicited = ScreenshotResponse {
+            sid: unsolicited_sid,
+            ..Default::default()
+        };
+
+        assert!(!should_store_screenshot(&unsolicited));
+        register_screenshot_request(&requested_sid);
+        assert!(should_store_screenshot(&requested));
+        assert!(!should_store_screenshot(&requested));
+
+        ENABLED.store(prev, Ordering::SeqCst);
     }
 
     #[test]

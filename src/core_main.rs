@@ -735,6 +735,12 @@ pub fn core_main() -> Option<CoreMainAction> {
                 crate::whiteboard::run();
             }
             return None;
+        } else if args[0] == "--privacy-overlay" {
+            #[cfg(target_os = "windows")]
+            {
+                crate::privacy_mode::win_custom_overlay::run();
+            }
+            return None;
         } else if args[0] == "-gtk-sudo" {
             // rustdesk service kill `rustdesk --` processes
             #[cfg(target_os = "linux")]

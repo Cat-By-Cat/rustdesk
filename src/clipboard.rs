@@ -189,19 +189,24 @@ fn read_clipboard_message(
 
 #[cfg(all(feature = "unix-file-copy-paste", target_os = "macos"))]
 pub fn is_file_url_set_by_rustdesk(url: &Vec<String>) -> bool {
-    if url.len() != 1 {
+    if url.is_empty() {
         return false;
     }
-    url.iter()
-        .next()
-        .map(|s| {
-            // `.rustdesk_<uuid>` in the per-user temporary folder, see `placeholder_dir()`.
-            s.rsplit('/')
-                .next()
-                .and_then(|name| name.strip_prefix(".rustdesk_"))
-                .map_or(false, |id| id.parse::<uuid::Uuid>().is_ok())
+    if url.len() == 1
+        && url[0]
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.strip_prefix(".rustdesk_"))
+            .map_or(false, |id| id.parse::<uuid::Uuid>().is_ok())
+    {
+        return true;
+    }
+    url.iter().all(|s| {
+        let parts: Vec<&str> = s.split('/').collect();
+        parts.windows(2).any(|w| {
+            w[0] == "rustdesk_clip" && w[1].parse::<uuid::Uuid>().is_ok()
         })
-        .unwrap_or(false)
+    })
 }
 
 #[cfg(all(test, feature = "unix-file-copy-paste", target_os = "macos"))]
@@ -218,6 +223,14 @@ mod placeholder_url_tests {
         assert!(is_file_url_set_by_rustdesk(&vec![url[7..].to_string()]));
         assert!(!is_file_url_set_by_rustdesk(&vec![
             "file:///Users/me/report.pdf".to_string()
+        ]));
+        let clip_id = uuid::Uuid::new_v4();
+        let mat1 = format!("file:///var/folders/ab/cd/T/rustdesk_clip/{clip_id}/report.pdf");
+        let mat2 = format!("file:///var/folders/ab/cd/T/rustdesk_clip/{clip_id}/%E5%9B%BE.png");
+        assert!(is_file_url_set_by_rustdesk(&vec![mat1.clone(), mat2]));
+        assert!(is_file_url_set_by_rustdesk(&vec![mat1[7..].to_string()]));
+        assert!(!is_file_url_set_by_rustdesk(&vec![
+            "file:///var/folders/ab/cd/T/rustdesk_clip/not-a-uuid/report.pdf".to_string()
         ]));
     }
 }

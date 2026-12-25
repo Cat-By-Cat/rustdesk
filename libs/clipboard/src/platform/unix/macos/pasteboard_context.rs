@@ -15,7 +15,7 @@ use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardTypeF
 use objc2_foundation::{NSArray, NSString};
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         mpsc::{channel, Receiver, RecvTimeoutError, Sender},
         Arc, Mutex,
@@ -29,6 +29,9 @@ lazy_static::lazy_static! {
 }
 
 pub const TEMP_FILE_PREFIX: &str = ".rustdesk_";
+pub const MATERIALIZED_CLIP_DIR: &str = "rustdesk_clip";
+const AUTO_MATERIALIZE_MAX_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_RETAINED_STAGED_DIRS: usize = 20;
 
 // The paste observer watches the whole disk for the placeholder's name. Other accounts can list
 // `/tmp`; they can neither list this per-user folder nor get its FSEvents, so they cannot learn the
@@ -73,6 +76,8 @@ pub struct PasteboardContext {
     remove_file_handle: Option<thread::JoinHandle<()>>,
     tx_paste_task: Sender<FileContentsResponse>,
     paste_task: Arc<Mutex<PasteTask>>,
+    pending_prefetch: Mutex<Option<(i32, i32)>>,
+    staged_dirs: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 unsafe impl Send for PasteboardContext {}
@@ -86,6 +91,7 @@ impl Drop for PasteboardContext {
                 tx_handle.handle.join().ok();
             }
         }
+        cleanup_staged_dirs(&self.staged_dirs, None);
     }
 }
 
@@ -121,7 +127,9 @@ impl PasteboardContext {
         let (tx, rx) = channel();
         let observer: Arc<Mutex<PasteObserver>> = self.observer.clone();
         let handle = Self::init_thread_observer(tx_remove_file, rx, observer);
-        self.tx_handle = Some(ContextInfo { tx, handle });
+        let tx_handle_ctx = ContextInfo { tx, handle };
+        self.tx_handle = Some(tx_handle_ctx);
+        cleanup_stale_materialized_root();
     }
 
     fn init_thread_observer(
@@ -183,9 +191,12 @@ impl PasteboardContext {
 
     // Just removing the file can also make paste option in the context menu disappear.
     fn empty_clipboard_(&mut self, _conn_id: i32) -> bool {
+        *self.pending_prefetch.lock().unwrap() = None;
         self.tx_remove_file
             .as_ref()
             .map(|tx| tx.send("".to_string()).ok());
+        // Keep rolling materialized dirs alive so recently copied files/images
+        // referenced by editors or chat inputs remain readable until evicted or Drop.
         true
     }
 
@@ -227,10 +238,17 @@ impl PasteboardContext {
 
                 let task_lock = self.paste_task.lock().unwrap();
                 if !task_lock.is_finished() {
-                    return Err(CliprdrError::CommonError {
-                        description: "previous file paste task is not finished".to_string(),
-                    });
+                    if self.pending_prefetch.lock().unwrap().is_some()
+                        || !self.staged_dirs.lock().unwrap().is_empty()
+                    {
+                        task_lock.cancel();
+                    } else {
+                        return Err(CliprdrError::CommonError {
+                            description: "previous file paste task is not finished".to_string(),
+                        });
+                    }
                 }
+                drop(task_lock);
                 self.handle_format_list(conn_id, format_list)?;
             }
             ClipboardFile::FormatDataResponse {
@@ -278,7 +296,19 @@ impl PasteboardContext {
                 });
             };
 
-            autoreleasepool(|_| self.set_clipboard_item(tx_handle, conn_id, file_descriptor_id))?;
+            *self.pending_prefetch.lock().unwrap() = Some((conn_id, file_descriptor_id));
+            let req = ClipboardFile::FormatDataRequest {
+                requested_format_id: file_descriptor_id,
+            };
+            if let Err(e) = send_data(conn_id, req) {
+                log::warn!(
+                    "Failed to request file descriptors for prefetch ({}), falling back to lazy paste: {}",
+                    conn_id,
+                    e
+                );
+                *self.pending_prefetch.lock().unwrap() = None;
+                autoreleasepool(|_| self.set_clipboard_item(tx_handle, conn_id, file_descriptor_id))?;
+            }
         } else {
             return Err(CliprdrError::CommonError {
                 description: "pasteboard context is not inited".to_string(),
@@ -335,6 +365,60 @@ impl PasteboardContext {
         log::debug!("handle format data response, msg_flags: {msg_flags}");
         if msg_flags != 0x1 {
             // return failure message?
+        }
+
+        let pending = {
+            let mut guard = self.pending_prefetch.lock().unwrap();
+            if guard.map(|(cid, _)| cid == conn_id).unwrap_or(false) {
+                guard.take()
+            } else {
+                None
+            }
+        };
+
+        if let Some((_, file_descriptor_id)) = pending {
+            let files = FileDescription::parse_file_descriptors(format_data, conn_id)?;
+            let total_size: u64 = files.iter().map(|f| f.size).sum();
+            if !files.is_empty() && total_size <= AUTO_MATERIALIZE_MAX_BYTES {
+                if let Ok(staging_dir) = create_staging_dir() {
+                    let staged_dirs = self.staged_dirs.clone();
+                    let staging_dir_cb = staging_dir.clone();
+                    let mut task_lock = self.paste_task.lock().unwrap();
+                    task_lock.start_with_callback(
+                        staging_dir,
+                        files,
+                        Box::new(move |res| match res {
+                            Ok(dir) => {
+                                let top_entries = collect_top_level_entries(&dir);
+                                if top_entries.is_empty() {
+                                    std::fs::remove_dir_all(&dir).ok();
+                                    return;
+                                }
+                                if let Err(e) = write_materialized_files_to_pasteboard(&top_entries)
+                                {
+                                    log::error!(
+                                        "Failed to publish materialized clipboard files: {}",
+                                        e
+                                    );
+                                    std::fs::remove_dir_all(&dir).ok();
+                                    return;
+                                }
+                                retain_staged_dir(&staged_dirs, dir, MAX_RETAINED_STAGED_DIRS);
+                            }
+                            Err(()) => {
+                                std::fs::remove_dir_all(&staging_dir_cb).ok();
+                            }
+                        }),
+                    );
+                    return Ok(());
+                }
+            }
+            if let Some(tx_handle) = self.tx_handle.as_ref() {
+                autoreleasepool(|_| {
+                    self.set_clipboard_item(tx_handle, conn_id, file_descriptor_id)
+                })?;
+            }
+            return Ok(());
         }
 
         let mut task_lock = self.paste_task.lock().unwrap();
@@ -446,7 +530,168 @@ pub fn create_pasteboard_context() -> ResultType<Box<PasteboardContext>> {
         remove_file_handle: None,
         tx_paste_task: tx,
         paste_task: Arc::new(Mutex::new(PasteTask::new(rx))),
+        pending_prefetch: Mutex::new(None),
+        staged_dirs: Arc::new(Mutex::new(Vec::new())),
     });
     context.init();
     Ok(context)
+}
+
+fn materialized_root_dir() -> io::Result<PathBuf> {
+    Ok(PathBuf::from(placeholder_dir()?).join(MATERIALIZED_CLIP_DIR))
+}
+
+fn cleanup_stale_materialized_root() {
+    if let Ok(root) = materialized_root_dir() {
+        if root.exists() {
+            std::fs::remove_dir_all(&root).ok();
+        }
+    }
+}
+
+fn create_staging_dir() -> io::Result<PathBuf> {
+    let dir = materialized_root_dir()?.join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn retain_staged_dir(
+    staged_dirs: &Arc<Mutex<Vec<PathBuf>>>,
+    dir: PathBuf,
+    max_retained: usize,
+) {
+    let evicted: Vec<PathBuf> = {
+        let mut guard = staged_dirs.lock().unwrap();
+        guard.push(dir);
+        if guard.len() > max_retained {
+            let overflow = guard.len() - max_retained;
+            guard.drain(0..overflow).collect()
+        } else {
+            Vec::new()
+        }
+    };
+    for old_dir in evicted {
+        std::fs::remove_dir_all(&old_dir).ok();
+    }
+}
+
+fn cleanup_staged_dirs(staged_dirs: &Arc<Mutex<Vec<PathBuf>>>, keep: Option<PathBuf>) {
+    let old_dirs: Vec<PathBuf> = {
+        let mut guard = staged_dirs.lock().unwrap();
+        let taken = std::mem::take(&mut *guard);
+        if let Some(dir) = keep {
+            guard.push(dir);
+        }
+        taken
+    };
+    for dir in old_dirs {
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+fn collect_top_level_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut entries = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            entries.push(entry.path());
+        }
+    }
+    entries.sort();
+    entries
+}
+
+pub(crate) fn path_to_file_url(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    let mut encoded = String::with_capacity(s.len() + 16);
+    encoded.push_str("file://");
+    if !s.starts_with('/') {
+        encoded.push('/');
+    }
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{:02X}", b));
+        }
+    }
+    encoded
+}
+
+fn write_materialized_files_to_pasteboard(paths: &[PathBuf]) -> Result<(), CliprdrError> {
+    autoreleasepool(|_| unsafe {
+        let pasteboard: Option<Id<NSPasteboard>> =
+            msg_send_id![NSPasteboard::class(), generalPasteboard];
+        let Some(pasteboard) = pasteboard else {
+            return Err(CliprdrError::CommonError {
+                description: "failed to get general pasteboard".to_string(),
+            });
+        };
+        let mut items = Vec::with_capacity(paths.len());
+        for path in paths {
+            let url = path_to_file_url(path);
+            let item = objc2_app_kit::NSPasteboardItem::new();
+            item.setString_forType(&NSString::from_str(&url), &NSPasteboardTypeFileURL);
+            items.push(item);
+        }
+        pasteboard.prepareForNewContentsWithOptions(
+            NSPasteboardContentsOptions::NSPasteboardContentsCurrentHostOnly,
+        );
+        if !pasteboard.writeObjects(&Id::cast(NSArray::from_vec(items))) {
+            return Err(CliprdrError::CommonError {
+                description: "failed to write materialized file urls to pasteboard".to_string(),
+            });
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_spaces_and_unicode_in_file_url() {
+        let url = path_to_file_url(Path::new("/var/folders/T/rustdesk_clip/测试 文件 (1).pdf"));
+        assert!(url.starts_with("file:///var/folders/T/rustdesk_clip/"));
+        assert!(url.contains("%20"));
+        assert!(url.contains("%E6%B5%8B%E8%AF%95"));
+        assert!(!url.contains(' '));
+    }
+
+    #[test]
+    fn retains_rolling_staged_dirs_and_evicts_oldest() {
+        let root = std::env::temp_dir().join(format!(
+            "rustdesk_clip_retention_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let staged = Arc::new(Mutex::new(Vec::new()));
+        let mut created = Vec::new();
+
+        for idx in 0..25 {
+            let dir = root.join(format!("batch_{idx:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("img.png"), format!("data-{idx}")).unwrap();
+            created.push(dir.clone());
+            retain_staged_dir(&staged, dir, MAX_RETAINED_STAGED_DIRS);
+        }
+
+        // Oldest 5 should be evicted, newest 20 should remain readable on disk.
+        for dir in &created[0..5] {
+            assert!(!dir.exists(), "expected oldest dir {:?} to be evicted", dir);
+        }
+        for dir in &created[5..25] {
+            assert!(
+                dir.join("img.png").exists(),
+                "expected retained dir {:?} to stay readable",
+                dir
+            );
+        }
+
+        cleanup_staged_dirs(&staged, None);
+        for dir in &created[5..25] {
+            assert!(!dir.exists());
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
 }

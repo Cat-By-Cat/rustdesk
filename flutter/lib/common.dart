@@ -38,6 +38,8 @@ import 'desktop/pages/remote_page.dart' as desktop_remote;
 import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'linkdesk/connection_diagnostics.dart';
+import 'linkdesk/smart_device_store.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
 
@@ -249,18 +251,18 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
 class MyTheme {
   MyTheme._();
 
-  static const Color grayBg = Color(0xFFEFEFF2);
-  static const Color accent = Color(0xFF0071FF);
-  static const Color accent50 = Color(0x770071FF);
-  static const Color accent80 = Color(0xAA0071FF);
-  static const Color canvasColor = Color(0xFF212121);
-  static const Color border = Color(0xFFCCCCCC);
-  static const Color idColor = Color(0xFF00B6F0);
-  static const Color darkGray = Color.fromARGB(255, 148, 148, 148);
-  static const Color cmIdColor = Color(0xFF21790B);
-  static const Color dark = Colors.black87;
-  static const Color button = Color(0xFF2C8CFF);
-  static const Color hoverBorder = Color(0xFF999999);
+  static const Color grayBg = Color(0xFFF5F5F7);
+  static const Color accent = Color(0xFF0071E3);
+  static const Color accent50 = Color(0x770071E3);
+  static const Color accent80 = Color(0xAA0071E3);
+  static const Color canvasColor = Color(0xFF141416);
+  static const Color border = Color(0xFFE5E5EA);
+  static const Color idColor = Color(0xFF0071E3);
+  static const Color darkGray = Color(0xFF8E8E93);
+  static const Color cmIdColor = Color(0xFF28A745);
+  static const Color dark = Color(0xFF1D1D1F);
+  static const Color button = Color(0xFF0071E3);
+  static const Color hoverBorder = Color(0xFFD1D1D6);
 
   // ListTile
   static const ListTileThemeData listTileTheme = ListTileThemeData(
@@ -374,45 +376,47 @@ class MyTheme {
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
-    hoverColor: Color.fromARGB(255, 224, 224, 224),
-    scaffoldBackgroundColor: Colors.white,
+    hoverColor: Color(0xFFEBEBF0),
+    scaffoldBackgroundColor: Color(0xFFFBFBFD),
     dialogBackgroundColor: Colors.white,
+    dividerColor: Color(0xFFE5E5EA),
     appBarTheme: AppBarTheme(
       shadowColor: Colors.transparent,
     ),
     dialogTheme: DialogTheme(
-      elevation: 15,
+      elevation: 18,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18.0),
+        borderRadius: BorderRadius.circular(16.0),
         side: BorderSide(
           width: 1,
-          color: grayBg,
+          color: Color(0xFFE5E5EA),
         ),
       ),
     ),
     scrollbarTheme: scrollbarTheme,
     inputDecorationTheme: isDesktop
         ? InputDecorationTheme(
-            fillColor: grayBg,
+            fillColor: Color(0xFFF0F0F5),
             filled: true,
             isDense: true,
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Color(0xFFE5E5EA)),
             ),
           )
         : null,
     textTheme: const TextTheme(
-        titleLarge: TextStyle(fontSize: 19, color: Colors.black87),
-        titleSmall: TextStyle(fontSize: 14, color: Colors.black87),
-        bodySmall: TextStyle(fontSize: 12, color: Colors.black87, height: 1.25),
+        titleLarge: TextStyle(fontSize: 19, color: Color(0xFF1D1D1F)),
+        titleSmall: TextStyle(fontSize: 14, color: Color(0xFF1D1D1F)),
+        bodySmall: TextStyle(fontSize: 12, color: Color(0xFF6E6E73), height: 1.3),
         bodyMedium:
-            TextStyle(fontSize: 14, color: Colors.black87, height: 1.25),
-        labelLarge: TextStyle(fontSize: 16.0, color: MyTheme.accent80)),
-    cardColor: grayBg,
-    hintColor: Color(0xFFAAAAAA),
+            TextStyle(fontSize: 14, color: Color(0xFF1D1D1F), height: 1.3),
+        labelLarge: TextStyle(fontSize: 15.0, color: MyTheme.accent)),
+    cardColor: Colors.white,
+    hintColor: Color(0xFF8E8E93),
     visualDensity: VisualDensity.adaptivePlatformDensity,
     tabBarTheme: const TabBarTheme(
-      labelColor: Colors.black87,
+      labelColor: Color(0xFF1D1D1F),
     ),
     tooltipTheme: tooltipTheme(),
     splashColor: (isDesktop || isWebDesktop) ? Colors.transparent : null,
@@ -423,14 +427,16 @@ class MyTheme {
             style: TextButton.styleFrom(
               splashFactory: NoSplash.splashFactory,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18.0),
+                borderRadius: BorderRadius.circular(10.0),
               ),
             ),
           )
         : mobileTextButtonTheme,
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
+        elevation: 0,
         backgroundColor: MyTheme.accent,
+        foregroundColor: Colors.white,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8.0),
         ),
@@ -438,8 +444,9 @@ class MyTheme {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
-        backgroundColor: grayBg,
-        foregroundColor: Colors.black87,
+        backgroundColor: Color(0xFFF0F0F5),
+        foregroundColor: Color(0xFF1D1D1F),
+        side: BorderSide(color: Color(0xFFE5E5EA)),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8.0),
         ),
@@ -453,15 +460,17 @@ class MyTheme {
         style:
             MenuStyle(backgroundColor: MaterialStatePropertyAll(Colors.white))),
     colorScheme: ColorScheme.light(
-        primary: Colors.blue, secondary: accent, background: grayBg),
+        primary: accent, secondary: accent, background: grayBg),
     popupMenuTheme: PopupMenuThemeData(
         color: Colors.white,
+        elevation: 6,
+        textStyle: TextStyle(fontSize: 12.5, color: Color(0xFF1D1D1F)),
         shape: RoundedRectangleBorder(
           side: BorderSide(
               color: (isDesktop || isWebDesktop)
-                  ? Color(0xFFECECEC)
+                  ? Color(0xFFE2E2E7)
                   : Colors.transparent),
-          borderRadius: BorderRadius.all(Radius.circular(8.0)),
+          borderRadius: BorderRadius.all(Radius.circular(10.0)),
         )),
   ).copyWith(
     extensions: <ThemeExtension<dynamic>>[
@@ -472,48 +481,50 @@ class MyTheme {
   static ThemeData darkTheme = ThemeData(
     useMaterial3: false,
     brightness: Brightness.dark,
-    hoverColor: Color.fromARGB(255, 45, 46, 53),
-    scaffoldBackgroundColor: Color(0xFF18191E),
-    dialogBackgroundColor: Color(0xFF18191E),
+    hoverColor: Color(0xFF2C2C30),
+    scaffoldBackgroundColor: Color(0xFF141416),
+    dialogBackgroundColor: Color(0xFF222226),
+    dividerColor: Color(0x18FFFFFF),
     appBarTheme: AppBarTheme(
       shadowColor: Colors.transparent,
     ),
     dialogTheme: DialogTheme(
-      elevation: 15,
+      elevation: 20,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18.0),
+        borderRadius: BorderRadius.circular(16.0),
         side: BorderSide(
           width: 1,
-          color: Color(0xFF24252B),
+          color: Color(0x22FFFFFF),
         ),
       ),
     ),
     scrollbarTheme: scrollbarThemeDark,
     inputDecorationTheme: (isDesktop || isWebDesktop)
         ? InputDecorationTheme(
-            fillColor: Color(0xFF24252B),
+            fillColor: Color(0xFF2C2C30),
             filled: true,
             isDense: true,
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Color(0x1EFFFFFF)),
             ),
           )
         : null,
     textTheme: const TextTheme(
-      titleLarge: TextStyle(fontSize: 19),
-      titleSmall: TextStyle(fontSize: 14),
-      bodySmall: TextStyle(fontSize: 12, height: 1.25),
-      bodyMedium: TextStyle(fontSize: 14, height: 1.25),
+      titleLarge: TextStyle(fontSize: 19, color: Color(0xFFF5F5F7)),
+      titleSmall: TextStyle(fontSize: 14, color: Color(0xFFF5F5F7)),
+      bodySmall: TextStyle(fontSize: 12, color: Color(0xFFA1A1A6), height: 1.3),
+      bodyMedium: TextStyle(fontSize: 14, color: Color(0xFFF5F5F7), height: 1.3),
       labelLarge: TextStyle(
-        fontSize: 16.0,
-        fontWeight: FontWeight.bold,
-        color: accent80,
+        fontSize: 15.0,
+        fontWeight: FontWeight.w600,
+        color: Color(0xFF0A84FF),
       ),
     ),
-    cardColor: Color(0xFF24252B),
+    cardColor: Color(0xFF222226),
     visualDensity: VisualDensity.adaptivePlatformDensity,
     tabBarTheme: const TabBarTheme(
-      labelColor: Colors.white70,
+      labelColor: Color(0xFFE5E5EA),
     ),
     tooltipTheme: tooltipTheme(),
     splashColor: (isDesktop || isWebDesktop) ? Colors.transparent : null,
@@ -523,19 +534,20 @@ class MyTheme {
         ? TextButtonThemeData(
             style: TextButton.styleFrom(
               splashFactory: NoSplash.splashFactory,
-              disabledForegroundColor: Colors.white70,
-              foregroundColor: Colors.white70,
+              disabledForegroundColor: Colors.white54,
+              foregroundColor: Color(0xFFE5E5EA),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18.0),
+                borderRadius: BorderRadius.circular(10.0),
               ),
             ),
           )
         : mobileTextButtonTheme,
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
-        backgroundColor: MyTheme.accent,
+        elevation: 0,
+        backgroundColor: Color(0xFF0A84FF),
         foregroundColor: Colors.white,
-        disabledForegroundColor: Colors.white70,
+        disabledForegroundColor: Colors.white54,
         disabledBackgroundColor: Colors.white10,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8.0),
@@ -544,10 +556,10 @@ class MyTheme {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
-        backgroundColor: Color(0xFF24252B),
-        side: BorderSide(color: Colors.white12, width: 0.5),
-        disabledForegroundColor: Colors.white70,
-        foregroundColor: Colors.white70,
+        backgroundColor: Color(0xFF2C2C30),
+        side: BorderSide(color: Color(0x1EFFFFFF), width: 1),
+        disabledForegroundColor: Colors.white54,
+        foregroundColor: Color(0xFFE5E5EA),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8.0),
         ),
@@ -559,16 +571,19 @@ class MyTheme {
     listTileTheme: listTileTheme,
     menuBarTheme: MenuBarThemeData(
         style: MenuStyle(
-            backgroundColor: MaterialStatePropertyAll(Color(0xFF121212)))),
+            backgroundColor: MaterialStatePropertyAll(Color(0xFF1C1C1E)))),
     colorScheme: ColorScheme.dark(
-      primary: Colors.blue,
-      secondary: accent,
-      background: Color(0xFF24252B),
+      primary: Color(0xFF0A84FF),
+      secondary: Color(0xFF0A84FF),
+      background: Color(0xFF1C1C1E),
     ),
     popupMenuTheme: PopupMenuThemeData(
+        color: Color(0xFF232327),
+        elevation: 8,
+        textStyle: TextStyle(fontSize: 12.5, color: Color(0xFFF5F5F7)),
         shape: RoundedRectangleBorder(
-      side: BorderSide(color: Colors.white24),
-      borderRadius: BorderRadius.all(Radius.circular(8.0)),
+      side: BorderSide(color: Color(0x22FFFFFF)),
+      borderRadius: BorderRadius.all(Radius.circular(10.0)),
     )),
   ).copyWith(
     extensions: <ThemeExtension<dynamic>>[
@@ -907,31 +922,54 @@ class OverlayDialogManager {
       }
 
       return CustomAlertDialog(
-        content: Container(
-            constraints: const BoxConstraints(maxWidth: 240),
-            child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const SizedBox(height: 30),
-                  const Center(child: CircularProgressIndicator()),
-                  const SizedBox(height: 20),
-                  Center(
-                      child: Text(translate(text),
-                          style: const TextStyle(fontSize: 15))),
-                  const SizedBox(height: 20),
-                  Offstage(
-                      offstage: !showCancel,
-                      child: Center(
-                          child: (isDesktop || isWebDesktop)
-                              ? dialogButton('Cancel', onPressed: cancel)
-                              : TextButton(
-                                  style: flatButtonStyle,
-                                  onPressed: cancel,
-                                  child: Text(translate('Cancel'),
-                                      style: const TextStyle(
-                                          color: MyTheme.accent)))))
-                ])),
+        darkGlass: true,
+        contentBoxConstraints: const BoxConstraints(maxWidth: 268),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 8),
+            const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.3,
+                valueColor: AlwaysStoppedAnimation(Color(0xFF0A84FF)),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              translate(text),
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: Color(0xFFF5F5F7),
+              ),
+            ),
+            if (showCancel) ...[
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 30,
+                child: OutlinedButton(
+                  onPressed: cancel,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFE5E5EA),
+                    side: BorderSide(color: Colors.white.withOpacity(0.18)),
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: Text(
+                    translate('Cancel'),
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 4),
+          ],
+        ),
         onCancel: showCancel ? cancel : null,
       );
     }, tag: tag);
@@ -1069,7 +1107,8 @@ class CustomAlertDialog extends StatelessWidget {
       this.contentPadding,
       this.contentBoxConstraints = const BoxConstraints(maxWidth: 500),
       this.onSubmit,
-      this.onCancel})
+      this.onCancel,
+      this.darkGlass = false})
       : super(key: key);
 
   final Widget? title;
@@ -1080,6 +1119,7 @@ class CustomAlertDialog extends StatelessWidget {
   final BoxConstraints contentBoxConstraints;
   final Function()? onSubmit;
   final Function()? onCancel;
+  final bool darkGlass;
 
   @override
   Widget build(BuildContext context) {
@@ -1117,6 +1157,17 @@ class CustomAlertDialog extends StatelessWidget {
       },
       child: AlertDialog(
           scrollable: true,
+          backgroundColor: darkGlass ? const Color(0xEB1C1C1E) : null,
+          surfaceTintColor: darkGlass ? Colors.transparent : null,
+          shape: darkGlass
+              ? RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(
+                    color: Colors.white.withOpacity(0.14),
+                    width: 0.8,
+                  ),
+                )
+              : null,
           title: title,
           content: ConstrainedBox(
             constraints: contentBoxConstraints,
@@ -1124,9 +1175,12 @@ class CustomAlertDialog extends StatelessWidget {
           ),
           actions: actions,
           titlePadding: titlePadding ?? MyTheme.dialogTitlePadding(),
-          contentPadding:
-              MyTheme.dialogContentPadding(actions: actions is List),
-          actionsPadding: MyTheme.dialogActionsPadding(),
+          contentPadding: darkGlass
+              ? const EdgeInsets.fromLTRB(20, 18, 20, 16)
+              : MyTheme.dialogContentPadding(actions: actions is List),
+          actionsPadding: darkGlass
+              ? const EdgeInsets.fromLTRB(20, 0, 20, 16)
+              : MyTheme.dialogActionsPadding(),
           buttonPadding: MyTheme.dialogButtonPadding),
     );
   }
@@ -1372,6 +1426,16 @@ Widget msgboxContent(String type, String title, String text) {
     return text;
   }
 
+  final translatedBody = translateText(text);
+  final diagnosticHint = type.contains('error')
+      ? diagnoseConnectionError(
+          title: title,
+          rawText: '$text $translatedBody',
+          fakeIpDetected:
+              SmartDeviceStore.instance.diagnosis?.fakeIpDetected ?? false,
+        )
+      : null;
+
   return Row(
     children: [
       msgboxIcon(type),
@@ -1383,7 +1447,12 @@ Widget msgboxContent(String type, String title, String text) {
               translate(title),
               style: TextStyle(fontSize: 21),
             ).marginOnly(bottom: 10),
-            createDialogContent(translateText(text)),
+            createDialogContent(translatedBody),
+            if (diagnosticHint != null)
+              Builder(
+                builder: (ctx) =>
+                    buildConnectionErrorHintBanner(ctx, diagnosticHint),
+              ),
           ],
         ),
       ),
@@ -2063,13 +2132,15 @@ Future<bool> restoreWindowPosition(WindowType type,
     debugPrint("No window position saved, trying to center the window.");
     switch (type) {
       case WindowType.Main:
+        if (!bind.isIncomingOnly()) {
+          const fixedSize = Size(960, 650);
+          await windowManager.setSize(fixedSize,
+              ignoreDevicePixelRatio: _ignoreDevicePixelRatio);
+        }
         // Center the main window only if no position is saved (on first run).
         if (isWindows || isLinux) {
           await windowManager.center();
         }
-        // For MacOS, the window is already centered by default.
-        // See https://github.com/rustdesk/rustdesk/blob/9b9276e7524523d7f667fefcd0694d981443df0e/flutter/macos/Runner/Base.lproj/MainMenu.xib#L333
-        // If `<windowPositionMask>` in `<window>` is not set, the window will be centered.
         break;
       default:
         // No need to change the position of a sub window if no position is saved,
@@ -2113,43 +2184,49 @@ Future<bool> restoreWindowPosition(WindowType type,
 
   switch (type) {
     case WindowType.Main:
+      final bool fixedGdeskHome = !bind.isIncomingOnly();
+      const Size gdeskFixedSize = Size(960, 650);
+      final targetSize = fixedGdeskHome ? gdeskFixedSize : size;
+      final clampedOffset = fixedGdeskHome
+          ? await _adjustRestoreMainWindowOffset(
+              lpos.offsetWidth,
+              lpos.offsetHeight,
+              gdeskFixedSize.width,
+              gdeskFixedSize.height,
+              yFromPrimaryTop: isMacOS,
+            )
+          : offsetLeftTop;
       restorePos() async {
-        if (offsetLeftTop == null) {
+        if (clampedOffset == null) {
           await windowManager.center();
         } else {
-          await windowManager.setPosition(offsetLeftTop,
+          await windowManager.setPosition(clampedOffset,
               ignoreDevicePixelRatio: _ignoreDevicePixelRatio);
         }
       }
-      if (lpos.isMaximized == true) {
+      if (!fixedGdeskHome && lpos.isMaximized == true) {
         await restorePos();
         if (!(bind.isIncomingOnly() || bind.isOutgoingOnly())) {
-          // Hyprland maps every tiled window maximized, and takes any maximize
-          // request as a toggle of its own maximize mode.
           if (!isHyprland || !await windowManager.isMaximized()) {
             await windowManager.maximize();
           }
         }
       } else {
-        final storeSize = !bind.isIncomingOnly() || bind.isOutgoingOnly();
+        final storeSize =
+            fixedGdeskHome || !bind.isIncomingOnly() || bind.isOutgoingOnly();
         if (isWindows) {
           if (storeSize) {
-            // We need to set the window size first to avoid the incorrect size in some special cases.
-            // E.g. There are two monitors, the left one is 100% DPI and the right one is 175% DPI.
-            // The window belongs to the left monitor, but if it is moved a little to the right, it will belong to the right monitor.
-            // After restoring, the size will be incorrect.
-            // See known issue in https://github.com/rustdesk/rustdesk/pull/9840
-            await windowManager.setSize(size,
+            await windowManager.setSize(targetSize,
                 ignoreDevicePixelRatio: _ignoreDevicePixelRatio);
           }
           await restorePos();
           if (storeSize) {
-            await windowManager.setSize(size,
+            await windowManager.setSize(targetSize,
                 ignoreDevicePixelRatio: _ignoreDevicePixelRatio);
           }
         } else {
           if (storeSize) {
-            await windowManager.setSize(size,
+            await windowManager.setSize(targetSize,
                 ignoreDevicePixelRatio: _ignoreDevicePixelRatio);
           }
           await restorePos();
@@ -3095,18 +3172,19 @@ int versionCmp(String v1, String v2) {
 }
 
 String getWindowName({WindowType? overrideType}) {
-  final name = bind.mainGetAppNameSync();
+  final rawName = bind.mainGetAppNameSync();
+  final name = rawName.isEmpty ? 'RustDesk' : rawName;
   switch (overrideType ?? kWindowType) {
     case WindowType.Main:
       return name;
     case WindowType.FileTransfer:
-      return "File Transfer - $name";
+      return "文件传输 - $name";
     case WindowType.ViewCamera:
-      return "View Camera - $name";
+      return "摄像头 - $name";
     case WindowType.PortForward:
-      return "Port Forward - $name";
+      return "端口转发 - $name";
     case WindowType.RemoteDesktop:
-      return "Remote Desktop - $name";
+      return "远程桌面 - $name";
     default:
       break;
   }

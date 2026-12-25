@@ -1588,6 +1588,16 @@ pub async fn lock_screen() {
             handle_key(&key_event);
             key_event.down = false;
             handle_key(&key_event);
+
+            // Clear stuck CGEventFlagControl | CGEventFlagCommand left in
+            // macOS HID event state after simulated Ctrl+Cmd+Q lock-screen.
+            for ck in [ControlKey::Control, ControlKey::Meta] {
+                let mut reset_evt = KeyEvent::new();
+                reset_evt.set_control_key(ck);
+                reset_evt.mode = KeyboardMode::Legacy.into();
+                reset_evt.down = false;
+                handle_key(&reset_evt);
+            }
         });
     } else {
     crate::platform::lock_screen();

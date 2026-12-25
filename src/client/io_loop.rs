@@ -2658,8 +2658,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 #[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
                 Some(message::Union::ScreenshotResponse(response))
-                    if crate::flutter_mcp::enabled()
-                        && crate::flutter_mcp::is_requested_screenshot(&response) =>
+                    if crate::flutter_mcp::should_store_screenshot(&response) =>
                 {
                     crate::flutter_mcp::store_screenshot(response);
                 }

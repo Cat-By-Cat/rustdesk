@@ -154,12 +154,22 @@ void runMainApp(bool startService) async {
         bind.mainGetBuildinOption(key: "main-window-always-on-top") == 'Y';
   }
 
-  // Set window option.
+  // Set window option (main launcher uses a fixed golden 960x650 frame).
   WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-      isMainWindow: true, alwaysOnTop: alwaysOnTop);
+    isMainWindow: true,
+    size: bind.isIncomingOnly() ? null : const Size(960, 650),
+    alwaysOnTop: alwaysOnTop,
+  );
   windowManager.waitUntilReadyToShow(windowOptions, () async {
     // Restore the location of the main window before window hide or show.
     await restoreWindowPosition(WindowType.Main);
+    if (!bind.isIncomingOnly()) {
+      const fixedSize = Size(960, 650);
+      await windowManager.setMinimumSize(fixedSize);
+      await windowManager.setMaximumSize(fixedSize);
+      await windowManager.setSize(fixedSize);
+      await windowManager.setMaximizable(false);
+    }
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
     final handledByUniLinks = await initUniLinks();
     debugPrint("handled by uni links: $handledByUniLinks");
@@ -173,8 +183,8 @@ void runMainApp(bool startService) async {
     }
     windowManager.setOpacity(1);
     windowManager.setTitle(getWindowName());
-    // Do not use `windowManager.setResizable()` here.
-    setResizable(!bind.isIncomingOnly());
+    // Lock the launcher window to its fixed golden proportion.
+    setResizable(false);
   });
 }
 

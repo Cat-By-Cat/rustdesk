@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import '../../consts.dart';
 import '../../common/widgets/overlay.dart';
 import '../../common/widgets/remote_input.dart';
 import '../../common.dart';
+import '../../common/peer_thumbnail.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/toolbar.dart';
 import '../../models/model.dart';
@@ -24,6 +26,12 @@ import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
+import '../../linkdesk/desktop_thumbnail_store.dart';
+import '../../linkdesk/remote_drop_transfer.dart';
+import '../../linkdesk/remote_session_chrome.dart';
+import '../../linkdesk/session_input_popover.dart';
+import '../../linkdesk/session_safety_dialogs.dart';
+import '../../linkdesk/smart_device_store.dart';
 import 'macos_full_screen_focus_recovery.dart';
 
 import 'package:flutter_hbb/native/custom_cursor.dart'
@@ -132,8 +140,15 @@ class _RemotePageState extends State<RemotePage>
 
   late FFI _ffi;
   Worker? _waylandKeyboardModeWorker;
+  Timer? _firstFrameNudgeTimer;
+  Timer? _secondFrameNudgeTimer;
+  Timer? _initialThumbTimer;
+  Timer? _periodicThumbTimer;
+  bool _linkDeskPrefsApplied = false;
   bool _waylandKeyboardModeNormalized = false;
   bool _waylandKeyboardModeNormalizing = false;
+  bool _draggingFilesOverCanvas = false;
+  RemoteDropTransferController? _dropTransferController;
 
   SessionID get sessionId => _ffi.sessionId;
 
@@ -166,6 +181,8 @@ class _RemotePageState extends State<RemotePage>
           _ffi.ffiModel.pi.platform, _ffi.dialogManager);
       _ffi.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: _ffi.sessionId));
+      unawaited(
+          peerThumbnailManager.captureFirstThumbnailIfMissing(_ffi, peerId));
       // Seed shortcut action callbacks once the session is ready, so that
       // global keyboard shortcuts work even if the user never opens the
       // toolbar menu. The returned list is intentionally discarded — the
@@ -177,6 +194,7 @@ class _RemotePageState extends State<RemotePage>
             tabController: widget.tabController,
             toolbarState: widget.toolbarState);
         registerToolbarShortcuts(context, widget.id, _ffi);
+        _scheduleSilentThumbnailCapture();
       }
     });
     _ffi.canvasModel.initializeEdgeScrollFallback(this);
@@ -234,11 +252,155 @@ class _RemotePageState extends State<RemotePage>
     _waylandKeyboardModeWorker = ever(_ffi.ffiModel.pi.isSet, (bool isSet) {
       if (isSet) {
         unawaited(_normalizeWaylandKeyboardModeIfNeeded());
+        unawaited(_applyLinkDeskDevicePreferences());
+        _scheduleFirstFrameNudge();
       }
     });
     if (_ffi.ffiModel.pi.isSet.value) {
       unawaited(_normalizeWaylandKeyboardModeIfNeeded());
+      unawaited(_applyLinkDeskDevicePreferences());
+      _scheduleFirstFrameNudge();
     }
+  }
+
+  /// Applies LinkDesk per-device scale, scrollbar, preset, and cross-platform
+  /// Win -> Mac comfort preferences via RustDesk's real session FFI APIs
+  /// (avoiding pre-connect `<peer>.toml` write races and guarding against
+  /// upstream `allow_swap_key` corrupting ASCII chars in legacy mode).
+  Future<void> _applyLinkDeskDevicePreferences() async {
+    if (_linkDeskPrefsApplied || !isDesktop || _ffi.connType != ConnType.defaultConn) {
+      return;
+    }
+    _linkDeskPrefsApplied = true;
+    try {
+      // 1. Never trap desktop users in edge-auto-pan ("scrollauto").
+      final curScroll = await bind.sessionGetScrollStyle(sessionId: sessionId);
+      if (curScroll == null ||
+          curScroll.isEmpty ||
+          curScroll == kRemoteScrollStyleAuto) {
+        await bind.sessionSetScrollStyle(
+          sessionId: sessionId,
+          value: kRemoteScrollStyleBar,
+        );
+        _ffi.canvasModel.updateScrollStyle();
+      }
+
+      // 2. Load saved SmartDevice preferences read-only from LinkDesk JSON.
+      SmartDevice? device;
+      try {
+        final store = SmartDeviceStore();
+        await store.load(autoProbe: false);
+        device = store.findByAnyAddress(widget.id);
+      } catch (_) {}
+
+      final targetViewStyle =
+          device?.preferredScale == SmartDeviceScale.original
+              ? kRemoteViewStyleOriginal
+              : kRemoteViewStyleAdaptive;
+      final curView = await bind.sessionGetViewStyle(sessionId: sessionId);
+      if (device != null && curView != targetViewStyle) {
+        await bind.sessionSetViewStyle(
+          sessionId: sessionId,
+          value: targetViewStyle,
+        );
+        await _ffi.canvasModel.updateViewStyle();
+      }
+
+      if (device != null) {
+        final preset = device.preferredPreset == SmartDevicePreset.smooth
+            ? SessionPreset.smoothHighFps
+            : (device.preferredPreset == SmartDevicePreset.low
+                ? SessionPreset.lowLatency
+                : SessionPreset.officeClear);
+        final curQuality =
+            await bind.sessionGetImageQuality(sessionId: sessionId);
+        if (curQuality != preset.imageQuality) {
+          await applySessionPreset(_ffi, preset);
+        }
+      }
+
+      // 3. Independent mouse wheel preference + upstream swap_modifier_key guard.
+      // Never auto-enable `allow_swap_key` silently (key passthrough by default).
+      if (device != null) {
+        await bind.sessionSetReverseMouseWheel(
+          sessionId: sessionId,
+          value: device.reverseMouseWheel ? 'Y' : 'N',
+        );
+      }
+      final kbMode =
+          await bind.sessionGetKeyboardMode(sessionId: sessionId) ?? kKeyMapMode;
+      final swapOn = bind.sessionGetToggleOptionSync(
+          sessionId: sessionId, arg: 'allow_swap_key');
+
+      if (shouldDisableSwapKeyForMode(kbMode, swapOn)) {
+        // Upstream RustDesk's swap_modifier_key maps msg.chr() as a macOS/Win
+        // keycode even in legacy mode where chr() is ASCII, breaking typing.
+        await bind.sessionToggleOption(
+            sessionId: sessionId, value: 'allow_swap_key');
+      }
+
+      // 4. Flush stuck Ctrl+Cmd flags left in macOS HID state by simulated
+      // `Ctrl + Cmd + Q` lock-screen after `lock-after-session-end`.
+      await flushMacOSStuckLockModifiers(_ffi);
+    } catch (_) {}
+  }
+
+  /// Silently captures a crisp 16:9 desktop thumbnail after the first frame
+  /// stabilizes and periodically during long sessions so LinkDesk device cards
+  /// display real remote desktop previews without popping a Save-As dialog.
+  void _scheduleSilentThumbnailCapture() {
+    if (!isDesktop || _ffi.connType != ConnType.defaultConn) return;
+    _initialThumbTimer?.cancel();
+    _periodicThumbTimer?.cancel();
+    _initialThumbTimer = Timer(const Duration(seconds: 4), _captureSilentThumb);
+    _periodicThumbTimer =
+        Timer.periodic(const Duration(minutes: 3), (_) => _captureSilentThumb());
+  }
+
+  void _captureSilentThumb() {
+    if (!mounted || _ffi.closed || _ffi.ffiModel.waitForFirstImage.value) {
+      return;
+    }
+    if (!DesktopThumbnailStore.shouldAutoCaptureForTarget(widget.id)) return;
+    if (_ffi.ffiModel.timerScreenshot != null) return;
+    if (PrivacyModeState.find(widget.id).isNotEmpty) return;
+    final pi = _ffi.ffiModel.pi;
+    if (pi.currentDisplay == kAllDisplayValue) return;
+    final supported = bind.sessionGetCommonSync(
+      sessionId: sessionId,
+      key: 'is_screenshot_supported',
+      param: '',
+    );
+    if (supported != 'true') return;
+    DesktopThumbnailStore.markSilentCapture(sessionId);
+    bind.sessionTakeScreenshot(
+      sessionId: sessionId,
+      display: pi.currentDisplay,
+    );
+  }
+
+  /// Gently requests a keyframe if the remote host (commonly macOS after sleep
+  /// or static 4K desktop) stays on "waiting for image" after peer_info.
+  void _scheduleFirstFrameNudge() {
+    _firstFrameNudgeTimer?.cancel();
+    _secondFrameNudgeTimer?.cancel();
+    if (!_ffi.ffiModel.waitForFirstImage.value) return;
+    _firstFrameNudgeTimer = Timer(const Duration(seconds: 3), () async {
+      if (!mounted || _ffi.closed || !_ffi.ffiModel.waitForFirstImage.value) {
+        return;
+      }
+      try {
+        await sessionRefreshVideo(sessionId, _ffi.ffiModel.pi);
+      } catch (_) {}
+    });
+    _secondFrameNudgeTimer = Timer(const Duration(seconds: 10), () async {
+      if (!mounted || _ffi.closed || !_ffi.ffiModel.waitForFirstImage.value) {
+        return;
+      }
+      try {
+        await sessionRefreshVideo(sessionId, _ffi.ffiModel.pi);
+      } catch (_) {}
+    });
   }
 
   Future<void> _normalizeWaylandKeyboardModeIfNeeded() async {
@@ -678,7 +840,18 @@ class _RemotePageState extends State<RemotePage>
 
     _pointerLockCenterDebounceTimer?.cancel();
     _pointerLockCenterDebounceTimer = null;
+    _firstFrameNudgeTimer?.cancel();
+    _firstFrameNudgeTimer = null;
+    _secondFrameNudgeTimer?.cancel();
+    _secondFrameNudgeTimer = null;
+    _initialThumbTimer?.cancel();
+    _initialThumbTimer = null;
+    _periodicThumbTimer?.cancel();
+    _periodicThumbTimer = null;
+    DesktopThumbnailStore.clearSilentCapture(sessionId);
     _waylandKeyboardModeWorker?.dispose();
+    unawaited(_dropTransferController?.dispose());
+    _dropTransferController = null;
     // Clear callback reference to prevent memory leaks and stale references
     _ffi.inputModel.onRelativeMouseModeDisabled = null;
     // Relative mouse mode cleanup is centralized in FFI.close(closeSession: ...).
@@ -717,6 +890,52 @@ class _RemotePageState extends State<RemotePage>
         ),
       );
 
+  void _restoreRemoteFocusAfterPopover() {
+    if (!mounted) return;
+    if (isWindows) {
+      if (!_isWindowBlur &&
+          _windowsCanFocusRemoteInput &&
+          !_rawKeyFocusNode.hasFocus) {
+        _rawKeyFocusNode.requestFocus();
+      }
+    } else if (isMacOS) {
+      if (_blockableOverlayState.middleBlocked.isFalse) {
+        _macOSLocalFocusLost = false;
+        _syncMacOSKeyboardGrab(reassert: true);
+      }
+    } else if (isLinux) {
+      if (!_rawKeyFocusNode.hasFocus) {
+        _rawKeyFocusNode.requestFocus();
+      }
+    }
+  }
+
+  RemoteDropTransferController _ensureDropTransferController() {
+    return _dropTransferController ??= RemoteDropTransferController(
+      peerId: widget.id,
+      parentFfi: _ffi,
+      getOverlayKeyState: () => _blockableOverlayState,
+      forceRelay: widget.forceRelay,
+    );
+  }
+
+  void _openFileManagerFromDropToast() {
+    final connToken = bind.sessionGetConnToken(sessionId: _ffi.sessionId);
+    final loginMethod = bind.sessionGetCommonSync(
+          sessionId: _ffi.sessionId,
+          key: 'login_method',
+          param: '',
+        ) ??
+        '';
+    connect(
+      context,
+      widget.id,
+      loginMethod: loginMethod,
+      isFileTransfer: true,
+      connToken: connToken,
+    );
+  }
+
   Widget buildBody(BuildContext context) {
     remoteToolbar(BuildContext context) => RemoteToolbar(
           id: widget.id,
@@ -735,10 +954,13 @@ class _RemotePageState extends State<RemotePage>
             }
           },
           setRemoteState: setState,
+          onRestoreRemoteFocus: _restoreRemoteFocusAfterPopover,
         );
 
     bodyWidget() {
-      return Stack(
+      final supportsCanvasFileDrop =
+          isDesktop && !isWeb && _ffi.connType == ConnType.defaultConn;
+      final contentStack = Stack(
         children: [
           Container(
               color: kColorCanvas,
@@ -801,7 +1023,52 @@ class _RemotePageState extends State<RemotePage>
               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
             ],
           ),
+          if (supportsCanvasFileDrop && _draggingFilesOverCanvas)
+            const Positioned.fill(child: RemoteDropHoverOverlay()),
+          if (supportsCanvasFileDrop && _dropTransferController != null)
+            Positioned(
+              right: 18,
+              bottom: 18,
+              child: ValueListenableBuilder<DropTransferProgressSnapshot>(
+                valueListenable: _dropTransferController!.snapshot,
+                builder: (_, snap, __) => RemoteDropProgressCard(
+                  snapshot: snap,
+                  onCancel: () =>
+                      unawaited(_dropTransferController?.cancelActiveJobs()),
+                  onOpenFileManager: _openFileManagerFromDropToast,
+                  onDismiss: () => _dropTransferController?.dismissBanner(),
+                ),
+              ),
+            ),
         ],
+      );
+
+      if (!supportsCanvasFileDrop) return contentStack;
+      return DropTarget(
+        onDragEntered: (_) {
+          if (mounted && !_draggingFilesOverCanvas) {
+            setState(() => _draggingFilesOverCanvas = true);
+          }
+        },
+        onDragExited: (_) {
+          if (mounted && _draggingFilesOverCanvas) {
+            setState(() => _draggingFilesOverCanvas = false);
+          }
+        },
+        onDragDone: (details) {
+          if (mounted && _draggingFilesOverCanvas) {
+            setState(() => _draggingFilesOverCanvas = false);
+          }
+          final paths = details.files
+              .map((f) => f.path)
+              .where((p) => p.trim().isNotEmpty)
+              .toList();
+          if (paths.isEmpty) return;
+          final ctrl = _ensureDropTransferController();
+          if (mounted) setState(() {});
+          unawaited(ctrl.enqueueLocalPaths(paths));
+        },
+        child: contentStack,
       );
     }
 

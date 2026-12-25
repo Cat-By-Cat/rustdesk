@@ -1,7 +1,11 @@
+import 'dart:ui';
+
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:debounce_throttle/debounce_throttle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/linkdesk/latency_diagnostics.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -563,21 +567,33 @@ class QualityMonitor extends StatelessWidget {
   QualityMonitor(this.qualityMonitorModel);
 
   Widget _row(String info, String? value, {Color? rightColor}) {
-    return Row(
-      children: [
-        Expanded(
-            flex: 8,
-            child: AutoSizeText(info,
-                style: TextStyle(color: Color.fromARGB(255, 210, 210, 210)),
-                textAlign: TextAlign.right,
-                maxLines: 1)),
-        Spacer(flex: 1),
-        Expanded(
-            flex: 8,
-            child: AutoSizeText(value ?? '',
-                style: TextStyle(color: rightColor ?? Colors.white),
-                maxLines: 1)),
-      ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(
+              flex: 7,
+              child: AutoSizeText(info,
+                  style: const TextStyle(
+                      color: Color(0xFFA1A1A6),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w400),
+                  textAlign: TextAlign.left,
+                  maxLines: 1)),
+          const SizedBox(width: 8),
+          Expanded(
+              flex: 9,
+              child: AutoSizeText(value ?? '-',
+                  style: TextStyle(
+                    color: rightColor ?? const Color(0xFFF5F5F7),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                  textAlign: TextAlign.right,
+                  maxLines: 1)),
+        ],
+      ),
     );
   }
 
@@ -585,34 +601,134 @@ class QualityMonitor extends StatelessWidget {
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
       value: qualityMonitorModel,
       child: Consumer<QualityMonitorModel>(
-          builder: (context, qualityMonitorModel, child) => qualityMonitorModel
-                  .show
-              ? Container(
-                  constraints: BoxConstraints(maxWidth: 200),
-                  padding: const EdgeInsets.all(8),
-                  color: MyTheme.canvasColor.withAlpha(150),
+          builder: (context, qualityMonitorModel, child) {
+            if (!qualityMonitorModel.show) return const SizedBox.shrink();
+            final rawDelay = qualityMonitorModel.data.delay;
+            final zeroFps = (qualityMonitorModel.data.fps ?? '')
+                .replaceAll(' ', '')
+                .replaceAll('0', '')
+                .isEmpty;
+            final delayMs = int.tryParse(rawDelay ?? '');
+            final delayDisplay = rawDelay == null
+                ? '-'
+                : '${zeroFps ? 0 : rawDelay} ms';
+            bool? isDirect;
+            final peerId = qualityMonitorModel.parent.target?.id ?? '';
+            if (peerId.isNotEmpty) {
+              try {
+                final conn = ConnectionTypeState.find(peerId);
+                if (conn.isValid()) {
+                  isDirect = conn.direct.value == ConnectionType.strDirect;
+                }
+              } catch (e) {
+                debugPrint('[LinkDesk] read HUD route state failed: $e');
+              }
+            }
+            final diag = LatencyDiagnostics.analyze(
+              delayMs: delayMs,
+              codecFormat: qualityMonitorModel.data.codecFormat,
+              isDirect: isDirect,
+            );
+
+            return ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 224),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xD81C1C1E),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.white.withOpacity(0.14),
+                      width: 0.8,
+                    ),
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _row("Speed", qualityMonitorModel.data.speed ?? '-'),
-                      _row("FPS", qualityMonitorModel.data.fps ?? '-'),
-                      // let delay be 0 if fps is 0
+                      Row(
+                        children: [
+                          Container(
+                            width: 6.5,
+                            height: 6.5,
+                            decoration: BoxDecoration(
+                              color: diag.gradeColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            diag.gradeLabel,
+                            style: TextStyle(
+                              color: diag.gradeColor,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const Spacer(),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 1.5),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.10),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              diag.routeBadge,
+                              style: const TextStyle(
+                                color: Color(0xFFD1D1D6),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Divider(
+                          height: 1,
+                          color: Colors.white.withOpacity(0.10),
+                        ),
+                      ),
+                      _row("延迟", delayDisplay, rightColor: diag.gradeColor),
+                      _row("帧率", qualityMonitorModel.data.fps ?? '-'),
+                      _row("速率", qualityMonitorModel.data.speed ?? '-'),
+                      _row("码率",
+                          "${qualityMonitorModel.data.targetBitrate ?? '-'} kb"),
                       _row(
-                          "Delay",
-                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
-                          rightColor: Colors.green),
-                      _row("Target Bitrate",
-                          "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
-                      _row(
-                          "Codec", qualityMonitorModel.data.codecFormat ?? '-'),
-                      _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
+                          "编码", qualityMonitorModel.data.codecFormat ?? '-'),
+                      _row("色度", qualityMonitorModel.data.chroma ?? '-'),
                       if (qualityMonitorModel.webrtcTransport != null)
-                        _row("Transport",
-                            qualityMonitorModel.webrtcTransport!),
+                        _row("传输", qualityMonitorModel.webrtcTransport!),
+                      if (diag.hint != null) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: diag.gradeColor.withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                          child: Text(
+                            diag.hint!,
+                            style: const TextStyle(
+                              color: Color(0xFFE5E5EA),
+                              fontSize: 10.5,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
-                )
-              : const SizedBox.shrink()));
+                ),
+              ),
+            );
+          }));
 }
 
 class BlockableOverlayState extends OverlayKeyState {

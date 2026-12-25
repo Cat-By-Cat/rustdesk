@@ -4,12 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/linkdesk/apple_theme.dart';
+import 'package:flutter_hbb/linkdesk/smart_device_store.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../common.dart';
+import '../../common/peer_thumbnail.dart';
 import '../../common/formatter/id_formatter.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
@@ -283,86 +286,155 @@ class _PeerCardState extends State<_PeerCard>
 
   Widget _buildPeerCard(
       BuildContext context, Peer peer, Rx<BoxDecoration?> deco) {
+    final palette = ApplePalette.of(context);
     hideUsernameOnCard ??=
         bind.mainGetBuildinOption(key: kHideUsernameOnCard) == 'Y';
     final name = hideUsernameOnCard == true
         ? peer.hostname
         : '${peer.username}${peer.username.isNotEmpty && peer.hostname.isNotEmpty ? '@' : ''}${peer.hostname}';
+    final defaultPreview = Container(
+      color: palette.isDark
+          ? const Color(0xFF28282D)
+          : const Color(0xFFF5F5F7),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: palette.isDark
+                  ? const Color(0xFF3A3A40)
+                  : const Color(0xFF2C2C2E),
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: getPlatformImage(peer.platform, size: 28),
+          ),
+          const SizedBox(height: 8),
+          Tooltip(
+            message: name,
+            waitDuration: const Duration(seconds: 1),
+            child: Text(
+              name,
+              style: AppleText.caption(palette, size: 11.5),
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (_showNote(peer))
+            Tooltip(
+              message: peer.note,
+              waitDuration: const Duration(seconds: 1),
+              child: Text(
+                peer.note,
+                style: AppleText.caption(palette, size: 10)
+                    .copyWith(color: palette.inkTertiary),
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+      ),
+    );
     final child = Card(
       color: Colors.transparent,
       elevation: 0,
       margin: EdgeInsets.zero,
-      // to-do: memory leak here, more investigation needed.
-      // Continuous rebuilds of `Obx()` will cause memory leak here.
-      // The simple demo does not have this issue.
       child: Obx(
         () => Container(
           foregroundDecoration: deco.value,
+          decoration: BoxDecoration(
+            color: palette.card,
+            borderRadius: BorderRadius.circular(_cardRadius),
+            border: Border.all(color: palette.hairline, width: 1),
+          ),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(_cardRadius - _borderWidth),
+            borderRadius: BorderRadius.circular(_cardRadius - 1),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Expanded(
-                  child: Container(
-                    color: str2color('${peer.id}${peer.platform}', 0x7f),
-                    child: Row(
+                  child: Obx(() {
+                    peerThumbnailManager.versionFor(peer.id).value;
+                    final thumbPath = peerThumbnailManager.cachedPath(peer.id);
+                    if (thumbPath == null) {
+                      return defaultPreview;
+                    }
+                    return Stack(
+                      fit: StackFit.expand,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(6),
-                                child:
-                                    getPlatformImage(peer.platform, size: 60),
-                              ),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Tooltip(
-                                      message: name,
-                                      waitDuration: const Duration(seconds: 1),
-                                      child: Text(
-                                        name,
-                                        style: const TextStyle(
-                                            color: Colors.white70,
-                                            fontSize: 12),
-                                        textAlign: TextAlign.center,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ),
+                        buildPeerThumbnailImage(thumbPath,
+                            fallback: defaultPreview),
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: Container(
+                            padding: const EdgeInsets.fromLTRB(6, 12, 6, 4),
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.transparent,
+                                  Color(0xAA000000),
                                 ],
                               ),
-                              if (_showNote(peer))
-                                Row(
-                                  children: [
-                                    Expanded(
-                                        child: Tooltip(
-                                      message: peer.note,
-                                      waitDuration: const Duration(seconds: 1),
-                                      child: Text(
-                                        peer.note,
-                                        style: const TextStyle(
-                                            color: Colors.white38,
-                                            fontSize: 10),
-                                        textAlign: TextAlign.center,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ))
-                                  ],
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Tooltip(
+                                  message: name,
+                                  waitDuration: const Duration(seconds: 1),
+                                  child: Text(
+                                    name,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      shadows: [
+                                        Shadow(
+                                            color: Colors.black54,
+                                            blurRadius: 2),
+                                      ],
+                                    ),
+                                    textAlign: TextAlign.center,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
-                            ],
-                          ).paddingOnly(top: 4.0, left: 4.0, right: 4.0),
+                                if (_showNote(peer))
+                                  Tooltip(
+                                    message: peer.note,
+                                    waitDuration: const Duration(seconds: 1),
+                                    child: Text(
+                                      peer.note,
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 10,
+                                        shadows: [
+                                          Shadow(
+                                              color: Colors.black54,
+                                              blurRadius: 2),
+                                        ],
+                                      ),
+                                      textAlign: TextAlign.center,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                         ),
                       ],
-                    ),
-                  ),
+                    );
+                  }),
                 ),
                 Container(
-                  color: Theme.of(context).colorScheme.background,
+                  color: palette.card,
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -373,9 +445,10 @@ class _PeerCardState extends State<_PeerCard>
                             child: Text(
                           peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleSmall,
+                          style: AppleText.body(palette,
+                              size: 13.5, weight: FontWeight.w500),
                         )),
-                      ]).paddingSymmetric(vertical: 8)),
+                      ]).paddingSymmetric(vertical: 9)),
                       checkBoxOrActionMoreLandscape(peer, isTile: false),
                     ],
                   ).paddingSymmetric(horizontal: 12.0),
@@ -596,6 +669,7 @@ abstract class BasePeerCard extends StatelessWidget {
         !isTcpTunnelingMenuHidden()) {
       menuItems.add(_rdpAction(context, peer.id));
     }
+    menuItems.add(_saveToMyDevicesAction(context));
     menuItems.add(MenuEntryDivider<String>());
     menuItems.add(_requestApprovalAction(context));
     // menuItems.add(await _openNewConnInOptAction(peer.id));
@@ -682,6 +756,33 @@ abstract class BasePeerCard extends StatelessWidget {
             !isTcpTunnelingMenuHidden())
           action('RDP', isRDP: true),
       ],
+    );
+  }
+
+  @protected
+  MenuEntryBase<String> _saveToMyDevicesAction(BuildContext context) {
+    final exists = SmartDeviceStore.instance.findByAnyAddress(peer.id) != null;
+    return MenuEntryButton<String>(
+      childBuilder: (TextStyle? style) => Text(
+        exists ? '已在「我的设备」中' : '添加到「我的设备」',
+        style: style,
+      ),
+      proc: () async {
+        if (exists) {
+          showToast('该设备已在「我的设备」中');
+          return;
+        }
+        final created = SmartDevice.fromPeer(
+          addressOrId: peer.id,
+          alias: peer.alias,
+          hostname: peer.hostname,
+          platform: peer.platform,
+        );
+        await SmartDeviceStore.instance.upsert(created);
+        showToast('已添加「${created.name}」到我的设备');
+      },
+      padding: menuPadding,
+      dismissOnClicked: true,
     );
   }
 

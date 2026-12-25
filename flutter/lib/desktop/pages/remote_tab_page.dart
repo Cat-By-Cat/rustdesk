@@ -22,6 +22,8 @@ import 'package:get/get.dart';
 import 'package:bot_toast/bot_toast.dart';
 
 import '../../common/widgets/dialog.dart';
+import '../../linkdesk/session_safety_dialogs.dart';
+import '../../linkdesk/smart_device_store.dart';
 import '../../models/platform_model.dart';
 
 class _MenuTheme {
@@ -88,7 +90,14 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           )) {
             return;
           }
-          tabController.closeBy(peerId!);
+          if (!mounted) return;
+          final ok = await showLinkDeskDisconnectConfirmDialog(
+            context,
+            deviceLabel: peerId,
+          );
+          if (ok) {
+            tabController.closeBy(peerId!);
+          }
         },
         page: RemotePage(
           key: ValueKey(peerId),
@@ -117,6 +126,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     super.initState();
     mcpWindowActive.value = mainGetLocalBoolOptionSync(kOptionEnableMcpServer);
 
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _notifyMainSessionsChanged();
+    });
+
     if (!_isScreenRectSet) {
       Future.delayed(Duration.zero, () {
         restoreWindowPosition(
@@ -134,7 +147,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   @override
   Widget build(BuildContext context) {
     final child = Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
+      backgroundColor: const Color(0xFF141416),
       body: DesktopTab(
         controller: tabController,
         onWindowCloseButton: handleWindowCloseButton,
@@ -145,7 +158,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
             const AddButton(),
           ],
         ),
-        selectedBorderColor: MyTheme.accent,
+        selectedTabBackgroundColor: const Color(0xFF28282C),
+        unSelectedTabBackgroundColor: const Color(0xFF1A1A1D),
+        selectedBorderColor: const Color(0xFF0A84FF),
         pageViewBuilder: (pageView) => pageView,
         labelGetter: DesktopTab.tablabelGetter,
         tabBuilder: (key, icon, label, themeConf) => Obx(() {
@@ -334,14 +349,21 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           style: style,
         ),
         proc: () async {
+          cancelFunc();
           if (await desktopTryShowTabAuditDialogCloseCancelled(
             id: key,
             tabController: tabController,
           )) {
             return;
           }
-          tabController.closeBy(key);
-          cancelFunc();
+          if (!mounted) return;
+          final ok = await showLinkDeskDisconnectConfirmDialog(
+            context,
+            deviceLabel: key,
+          );
+          if (ok) {
+            tabController.closeBy(key);
+          }
         },
         padding: padding,
       )
@@ -386,6 +408,43 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     // Clean up relative mouse mode state for this peer.
     stateGlobal.relativeMouseModeState.remove(id);
     _update_remote_count();
+    _notifyMainSessionsChanged();
+  }
+
+  void _notifyMainSessionsChanged() {
+    try {
+      final peers = tabController.state.value.tabs
+          .map((e) => e.key)
+          .where((k) => k.trim().isNotEmpty)
+          .toList();
+      unawaited(DesktopMultiWindow.invokeMethod(
+        kMainWindowId,
+        kWindowEventRemoteSessionsChanged,
+        jsonEncode({
+          'windowId': windowId(),
+          'peers': peers,
+        }),
+      ));
+    } catch (e) {
+      debugPrint('[LinkDesk] notify main sessions changed failed: $e');
+    }
+  }
+
+  String? _resolveTabKey(String rawTarget) {
+    final direct = rawTarget.trim();
+    if (direct.isEmpty) return null;
+    for (final tab in tabController.state.value.tabs) {
+      if (tab.key == direct) return tab.key;
+    }
+    final normalized =
+        SmartRouteClassifier.normalizeInput(direct).toLowerCase();
+    for (final tab in tabController.state.value.tabs) {
+      if (SmartRouteClassifier.normalizeInput(tab.key).toLowerCase() ==
+          normalized) {
+        return tab.key;
+      }
+    }
+    return null;
   }
 
   int windowId() {
@@ -402,22 +461,24 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         return false;
       }
     }
-    if (connLength <= 1) {
-      tabController.clear();
-      return true;
-    } else {
-      final bool res;
-      if (!option2bool(kOptionEnableConfirmClosingTabs,
-          bind.mainGetLocalOption(key: kOptionEnableConfirmClosingTabs))) {
-        res = true;
-      } else {
-        res = await closeConfirmDialog();
-      }
-      if (res) {
+      if (connLength <= 1) {
         tabController.clear();
+        _notifyMainSessionsChanged();
+        return true;
+      } else {
+        final bool res;
+        if (!option2bool(kOptionEnableConfirmClosingTabs,
+            bind.mainGetLocalOption(key: kOptionEnableConfirmClosingTabs))) {
+          res = true;
+        } else {
+          res = await closeConfirmDialog();
+        }
+        if (res) {
+          tabController.clear();
+          _notifyMainSessionsChanged();
+        }
+        return res;
       }
-      return res;
-    }
   }
 
   _update_remote_count() =>
@@ -462,7 +523,14 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           )) {
             return;
           }
-          tabController.closeBy(id);
+          if (!mounted) return;
+          final ok = await showLinkDeskDisconnectConfirmDialog(
+            context,
+            deviceLabel: id,
+          );
+          if (ok) {
+            tabController.closeBy(id);
+          }
         },
         page: RemotePage(
           key: ValueKey(id),
@@ -484,14 +552,30 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       // ???
     } else if (call.method == "onDestroy") {
       tabController.clear();
+      _notifyMainSessionsChanged();
     } else if (call.method == kWindowActionRebuild) {
       reloadCurrentWindow();
     } else if (call.method == kWindowEventActiveSession) {
-      final jumpOk = tabController.jumpToByKey(call.arguments);
+      final targetKey = _resolveTabKey(call.arguments?.toString() ?? '');
+      final jumpOk =
+          targetKey != null && tabController.jumpToByKey(targetKey);
       if (jumpOk) {
-        windowOnTop(windowId());
+        final wc = WindowController.fromWindowId(windowId());
+        try {
+          if (await wc.isMinimized()) {
+            await wc.show();
+          }
+        } catch (_) {}
+        await windowOnTop(windowId());
       }
       return jumpOk;
+    } else if (call.method == kWindowEventCloseSession) {
+      final targetKey = _resolveTabKey(call.arguments?.toString() ?? '');
+      if (targetKey != null) {
+        tabController.closeBy(targetKey);
+        return true;
+      }
+      return false;
     } else if (call.method == kWindowEventActiveDisplaySession) {
       final args = jsonDecode(call.arguments);
       final id = args['id'];
@@ -568,6 +652,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       stateGlobal.setFullscreen(call.arguments == 'true');
     }
     _update_remote_count();
+    if (call.method == kWindowEventNewRemoteDesktop) {
+      _notifyMainSessionsChanged();
+    }
     return returnValue;
   }
 }

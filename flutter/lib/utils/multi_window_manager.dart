@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/linkdesk/active_remote_sessions.dart';
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 
@@ -261,8 +262,16 @@ class RustDeskMultiWindowManager {
     bool openInTabs = type != WindowType.RemoteDesktop ||
         mainGetLocalBoolOptionSync(kOptionOpenNewConnInTabs);
 
-    if (windows.length > 1 || !openInTabs) {
+    if (type == WindowType.RemoteDesktop) {
+      // Focus existing open session for this peer instead of opening a
+      // duplicate tab/window.
+      final existingWindowId = await focusRemoteSessionWindowId(remoteId);
+      if (existingWindowId != null) {
+        return MultiWindowCallResult(existingWindowId, null);
+      }
+    } else if (windows.length > 1 || !openInTabs) {
       for (final windowId in windows) {
+        if (!_activeWindows.contains(windowId)) continue;
         if (await DesktopMultiWindow.invokeMethod(
             windowId, kWindowEventActiveSession, remoteId)) {
           return MultiWindowCallResult(windowId, null);
@@ -447,6 +456,7 @@ class RustDeskMultiWindowManager {
         return;
       case WindowType.RemoteDesktop:
         _remoteDesktopWindows.clear();
+        ActiveRemoteSessionStore.instance.clearAll();
         break;
       case WindowType.FileTransfer:
         _fileTransferWindows.clear();
@@ -554,8 +564,89 @@ class RustDeskMultiWindowManager {
     _activeWindows.remove(windowId);
     if (windowId != kMainWindowId) {
       _inactiveWindows.add(windowId);
+      ActiveRemoteSessionStore.instance.clearWindow(windowId);
     }
     await _notifyActiveWindow();
+  }
+
+  /// Brings an existing active remote desktop session for [peerId] to the front
+  /// and returns its owning window ID, or `null` if no matching tab is open.
+  Future<int?> focusRemoteSessionWindowId(String peerId) async {
+    final trimmed = peerId.trim();
+    if (trimmed.isEmpty) return null;
+    for (final windowId in List<int>.from(_remoteDesktopWindows)) {
+      if (!_activeWindows.contains(windowId)) continue;
+      try {
+        final ok = await DesktopMultiWindow.invokeMethod(
+            windowId, kWindowEventActiveSession, trimmed);
+        if (ok == true) {
+          return windowId;
+        }
+      } catch (e) {
+        debugPrint(
+            '[LinkDesk] focusRemoteSession($trimmed) on window $windowId failed: $e');
+      }
+    }
+    return null;
+  }
+
+  /// Brings an existing active remote desktop session for [peerId] to the front.
+  /// Returns `true` if a matching tab was found and activated.
+  Future<bool> focusRemoteSession(String peerId) async {
+    return (await focusRemoteSessionWindowId(peerId)) != null;
+  }
+
+  /// Cleanly disconnects a specific active remote desktop session [peerId]
+  /// from its owning subwindow. Returns `true` if the tab was found & closed.
+  Future<bool> closeRemoteSession(String peerId) async {
+    final trimmed = peerId.trim();
+    if (trimmed.isEmpty) return false;
+    var closed = false;
+    for (final windowId in List<int>.from(_remoteDesktopWindows)) {
+      if (!_activeWindows.contains(windowId)) continue;
+      try {
+        final ok = await DesktopMultiWindow.invokeMethod(
+            windowId, kWindowEventCloseSession, trimmed);
+        if (ok == true) {
+          closed = true;
+          break;
+        }
+      } catch (e) {
+        debugPrint(
+            '[LinkDesk] closeRemoteSession($trimmed) on window $windowId failed: $e');
+      }
+    }
+    if (closed) {
+      ActiveRemoteSessionStore.instance.removePeer(trimmed);
+    }
+    return closed;
+  }
+
+  /// Reconciles [ActiveRemoteSessionStore] against all active remote desktop
+  /// subwindows (fallback in case any IPC push was missed).
+  Future<void> syncActiveRemoteSessions() async {
+    final snapshots = <int, List<String>>{};
+    for (final windowId in List<int>.from(_remoteDesktopWindows)) {
+      if (!_activeWindows.contains(windowId)) continue;
+      try {
+        final res = await DesktopMultiWindow.invokeMethod(
+            windowId, kWindowEventGetRemoteList, '');
+        if (res is String && res.trim().isNotEmpty) {
+          final peers = res
+              .split(',')
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+          if (peers.isNotEmpty) {
+            snapshots[windowId] = peers;
+          }
+        }
+      } catch (e) {
+        debugPrint(
+            '[LinkDesk] syncActiveRemoteSessions window $windowId failed: $e');
+      }
+    }
+    ActiveRemoteSessionStore.instance.reconcileWindowSnapshots(snapshots);
   }
 
   void registerActiveWindowListener(AsyncCallback callback) {

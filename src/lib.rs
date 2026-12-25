@@ -77,6 +77,7 @@ mod hbbs_http;
 pub mod clipboard_file;
 
 pub mod privacy_mode;
+pub mod controlled_indicator;
 
 #[cfg(windows)]
 pub mod virtual_display_manager;

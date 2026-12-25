@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/linkdesk/apple_theme.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -361,12 +362,44 @@ class ConnectionManagerState extends State<ConnectionManager>
 }
 
 Widget buildConnectionCard(Client client) {
+  final isActiveControl = client.authorized &&
+      !client.disconnected &&
+      (client.type_() == ClientType.remote ||
+          client.type_() == ClientType.camera);
   return Consumer<ServerModel>(
     builder: (context, value, child) => Column(
       mainAxisAlignment: MainAxisAlignment.start,
       crossAxisAlignment: CrossAxisAlignment.start,
       key: ValueKey(client.id),
       children: [
+        if (isActiveControl)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 6.0),
+            padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
+            decoration: BoxDecoration(
+              color: const Color(0xFFD32F2F),
+              borderRadius: BorderRadius.circular(6.0),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: const [
+                Icon(Icons.visibility, color: Colors.white, size: 15),
+                SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    '正在被远程控制',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
         _CmHeader(client: client),
         client.type_() == ClientType.file ||
                 client.type_() == ClientType.portForward ||
@@ -455,29 +488,32 @@ class _CmHeaderState extends State<_CmHeader>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final p = ApplePalette.of(context);
+    final isConnected = client.authorized && !client.disconnected;
+    final statusColor = isConnected
+        ? p.green
+        : (client.disconnected ? p.inkTertiary : p.orange);
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10.0),
-        gradient: LinearGradient(
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-          colors: [
-            Color(0xff00bfe1),
-            Color(0xff0071ff),
-          ],
-        ),
+        borderRadius: BorderRadius.circular(AppleRadius.md),
+        color: p.card,
+        border: Border.all(color: p.hairline, width: 1),
+        boxShadow: p.isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: p.shadow,
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
       ),
-      margin: EdgeInsets.symmetric(horizontal: 5.0, vertical: 10.0),
-      padding: EdgeInsets.only(
-        top: 10.0,
-        bottom: 10.0,
-        left: 10.0,
-        right: 5.0,
-      ),
+      margin: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 8.0),
+      padding: const EdgeInsets.fromLTRB(12.0, 11.0, 10.0, 11.0),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          _buildClientAvatar().marginOnly(right: 10.0),
+          _buildClientAvatar().marginOnly(right: 11.0),
           Expanded(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.start,
@@ -486,59 +522,59 @@ class _CmHeaderState extends State<_CmHeader>
                 FittedBox(
                     child: Text(
                   client.name,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 20,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  style: AppleText.body(p, size: 15.5, weight: FontWeight.w600),
                   maxLines: 1,
                 )),
+                const SizedBox(height: 2),
                 FittedBox(
                   child: Text(
-                    "(${client.peerId})",
-                    style: TextStyle(color: Colors.white, fontSize: 14),
+                    client.peerId,
+                    style: AppleText.mono(p, size: 12, color: p.inkSecondary),
                   ),
                 ),
                 if (client.type_() == ClientType.terminal)
-                  FittedBox(
-                    child: Text(
-                      translate("Terminal"),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
+                  Text(
+                    translate("Terminal"),
+                    style: AppleText.caption(p, size: 11.5),
                   ),
                 if (client.type_() == ClientType.file)
-                  FittedBox(
-                    child: Text(
-                      translate("Transfer file"),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
+                  Text(
+                    translate("Transfer file"),
+                    style: AppleText.caption(p, size: 11.5),
                   ),
                 if (client.type_() == ClientType.camera)
-                  FittedBox(
-                    child: Text(
-                      translate("View camera"),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
+                  Text(
+                    translate("View camera"),
+                    style: AppleText.caption(p, size: 11.5),
                   ),
                 if (client.portForward.isNotEmpty)
-                  FittedBox(
-                    child: Text(
-                      "Port Forward: ${client.portForward}",
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
+                  Text(
+                    "Port Forward: ${client.portForward}",
+                    style: AppleText.caption(p, size: 11.5),
                   ),
-                SizedBox(height: 10.0),
+                const SizedBox(height: 6.0),
                 FittedBox(
                     child: Row(
                   children: [
+                    Container(
+                      width: 6.5,
+                      height: 6.5,
+                      margin: const EdgeInsets.only(right: 6),
+                      decoration: BoxDecoration(
+                        color: statusColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
                     Text(
                       client.authorized
                           ? client.disconnected
                               ? translate("Disconnected")
                               : translate("Connected")
                           : "${translate("Request access to your device")}...",
-                      style: TextStyle(color: Colors.white),
+                      style: AppleText.caption(p, size: 12).copyWith(
+                        color: isConnected ? p.green : p.inkSecondary,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ).marginOnly(right: 8.0),
                     if (client.authorized)
                       Obx(
@@ -546,7 +582,8 @@ class _CmHeaderState extends State<_CmHeader>
                           formatDurationToTime(
                             Duration(seconds: _time.value),
                           ),
-                          style: TextStyle(color: Colors.white),
+                          style: AppleText.mono(p,
+                              size: 11.5, color: p.inkSecondary),
                         ),
                       )
                   ],
@@ -627,32 +664,34 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
   Widget buildPermissionIcon(bool enabled, IconData iconData,
       Function(bool)? onTap, String tooltipText,
       {required bool canModify}) {
+    final p = ApplePalette.of(context);
     return Tooltip(
       message: "$tooltipText: ${enabled ? "ON" : "OFF"}",
       waitDuration: Duration.zero,
       child: Container(
         decoration: BoxDecoration(
-          color: enabled
-              ? (canModify ? MyTheme.accent : MyTheme.accent.withOpacity(0.6))
-              : Colors.grey[700],
-          borderRadius: BorderRadius.circular(10.0),
+          color: enabled ? p.accentSoft : p.controlFill,
+          borderRadius: BorderRadius.circular(AppleRadius.sm),
+          border: Border.all(
+            color: enabled ? p.accent.withOpacity(0.32) : p.hairline,
+            width: 0.8,
+          ),
         ),
-        padding: EdgeInsets.all(8.0),
+        padding: const EdgeInsets.all(6.0),
         child: InkWell(
+          borderRadius: BorderRadius.circular(AppleRadius.sm),
           onTap: canModify
               ? () =>
                   checkClickTime(widget.client.id, () => onTap?.call(!enabled))
               : null,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              Expanded(
-                child: Icon(
-                  iconData,
-                  color: Colors.white,
-                ),
-              ),
-            ],
+          child: Center(
+            child: Icon(
+              iconData,
+              size: 19,
+              color: enabled
+                  ? (canModify ? p.accent : p.accent.withOpacity(0.55))
+                  : p.inkTertiary,
+            ),
           ),
         ),
       ),
@@ -661,40 +700,34 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
 
   @override
   Widget build(BuildContext context) {
+    final p = ApplePalette.of(context);
     final crossAxisCount = 4;
-    final spacing = 10.0;
+    final spacing = 8.0;
     final canModifyPermission =
         bind.mainGetBuildinOption(key: kOptionEnablePermChangeInAcceptWindow) !=
             'N';
     return Container(
       width: double.infinity,
-      height: 160.0,
-      margin: EdgeInsets.all(5.0),
-      padding: EdgeInsets.all(5.0),
+      height: 148.0,
+      margin: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0),
+      padding: const EdgeInsets.fromLTRB(10.0, 10.0, 10.0, 10.0),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10.0),
-        color: Theme.of(context).colorScheme.background,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.2),
-            spreadRadius: 1,
-            blurRadius: 1,
-            offset: Offset(0, 1.5),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(AppleRadius.md),
+        color: p.card,
+        border: Border.all(color: p.hairline, width: 1),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             translate("Permissions"),
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            textAlign: TextAlign.center,
-          ).marginOnly(left: 4.0, bottom: 8.0),
+            style: AppleText.section(p),
+            textAlign: TextAlign.left,
+          ).marginOnly(left: 2.0, bottom: 8.0),
           Expanded(
             child: GridView.count(
               crossAxisCount: crossAxisCount,
-              padding: EdgeInsets.symmetric(horizontal: spacing),
+              padding: EdgeInsets.zero,
               mainAxisSpacing: spacing,
               crossAxisSpacing: spacing,
               children: client.type_() == ClientType.camera
@@ -1037,16 +1070,21 @@ class _CmControlPanel extends StatelessWidget {
         Row(
           children: [
             Expanded(
-              child: buildButton(context,
-                  color: Colors.redAccent,
-                  onClick: handleDisconnect,
-                  text: 'Disconnect',
-                  icon: Icon(
-                    Icons.link_off_rounded,
-                    color: Colors.white,
-                    size: 14,
-                  ),
-                  textColor: Colors.white),
+              child: Builder(builder: (ctx) {
+                final p = ApplePalette.of(ctx);
+                return buildButton(ctx,
+                    color: p.redSoft,
+                    border: Border.all(
+                        color: p.red.withOpacity(0.32), width: 0.8),
+                    onClick: handleDisconnect,
+                    text: 'Disconnect',
+                    icon: Icon(
+                      Icons.link_off_rounded,
+                      color: p.red,
+                      size: 14,
+                    ),
+                    textColor: p.red);
+              }),
             ),
           ],
         )

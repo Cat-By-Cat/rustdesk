@@ -6,6 +6,8 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Binding extends Fake implements RustdeskImpl {
+  int osPasswordCalls = 0;
+
   @override
   String translate(
           {required String name, required String locale, dynamic hint}) =>
@@ -34,14 +36,23 @@ class _Binding extends Fake implements RustdeskImpl {
   Future<void> sessionInputOsPassword(
       {required SessionID sessionId,
       required String value,
-      dynamic hint}) async {}
+      dynamic hint}) async {
+    osPasswordCalls++;
+  }
 }
 
 void main() {
+  late _Binding binding;
+
   setUpAll(() async {
     isTest = true;
-    platformFFI.setBindingForTesting(_Binding());
+    binding = _Binding();
+    platformFFI.setBindingForTesting(binding);
     await initGlobalFFI();
+  });
+
+  setUp(() {
+    binding.osPasswordCalls = 0;
   });
 
   // A reconnect to an already selected Windows session reports the wait twice.
@@ -62,6 +73,27 @@ void main() {
 
     // Both the first frame and leaving the remote page end in dismissAll().
     gFFI.dialogManager.dismissAll();
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text(kMsgboxTextWaitingForImage), findsNothing);
+  });
+
+  testWidgets(
+      'waiting-for-image timeout never triggers blind activate_os click on macOS',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: globalKey,
+      home: const Scaffold(),
+    ));
+    final model = gFFI.ffiModel;
+    model.pi.platform = kPeerPlatformMacOS;
+    model.waitForFirstImage.value = true;
+    model.showConnectedWaitingForImage(gFFI.dialogManager, gFFI.sessionId,
+        'success', 'Successful', kMsgboxTextWaitingForImage);
+    await tester.pump(const Duration(seconds: 2));
+    expect(binding.osPasswordCalls, 0);
+
+    gFFI.dialogManager.dismissAll();
+    model.waitForFirstImage.value = false;
     await tester.pump(const Duration(seconds: 2));
     expect(find.text(kMsgboxTextWaitingForImage), findsNothing);
   });

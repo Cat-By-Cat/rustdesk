@@ -65,6 +65,7 @@ struct PasteTaskHandle {
     progress: PasteTaskProgress,
     target_dir: PathBuf,
     files: Vec<FileDescription>,
+    on_complete: Option<Box<dyn FnOnce(Result<PathBuf, ()>) + Send>>,
 }
 
 pub struct PasteTask {
@@ -98,6 +99,24 @@ impl PasteTask {
     }
 
     pub fn start(&mut self, target_dir: PathBuf, files: Vec<FileDescription>) {
+        self.start_inner(target_dir, files, None);
+    }
+
+    pub fn start_with_callback(
+        &mut self,
+        target_dir: PathBuf,
+        files: Vec<FileDescription>,
+        on_complete: Box<dyn FnOnce(Result<PathBuf, ()>) + Send>,
+    ) {
+        self.start_inner(target_dir, files, Some(on_complete));
+    }
+
+    fn start_inner(
+        &mut self,
+        target_dir: PathBuf,
+        files: Vec<FileDescription>,
+        on_complete: Option<Box<dyn FnOnce(Result<PathBuf, ()>) + Send>>,
+    ) {
         let mut task_lock = self.handle.lock().unwrap();
         if task_lock
             .as_ref()
@@ -105,6 +124,9 @@ impl PasteTask {
             .unwrap_or(false)
         {
             log::error!("Previous paste task is not finished, ignore new request.");
+            if let Some(cb) = on_complete {
+                cb(Err(()));
+            }
             return;
         }
         let total_size = files.iter().map(|f| f.size).sum();
@@ -126,6 +148,7 @@ impl PasteTask {
             },
             target_dir,
             files,
+            on_complete,
         };
         // Path validation and creation are not atomic. Local filesystem changes can
         // invalidate checked paths, and entries created before an error are not rolled back.
@@ -527,6 +550,13 @@ impl PasteTaskHandle {
                 description: "Failed to download all files".to_string(),
             });
         }
+        if let Some(cb) = self.on_complete.take() {
+            if self.progress.error.is_none() && !self.progress.is_canceled {
+                cb(Ok(self.target_dir.clone()));
+            } else {
+                cb(Err(()));
+            }
+        }
     }
 
     fn on_error(&mut self, error: CliprdrError) {
@@ -538,6 +568,9 @@ impl PasteTaskHandle {
         self.remove_progress_completed();
         self.progress.file_handle = None;
         std::fs::remove_file(&self.progress.download_file_path).ok();
+        if let Some(cb) = self.on_complete.take() {
+            cb(Err(()));
+        }
     }
 
     fn on_done(&mut self) -> Result<(), CliprdrError> {
@@ -749,6 +782,7 @@ mod tests {
             },
             target_dir,
             files,
+            on_complete: None,
         }
     }
 

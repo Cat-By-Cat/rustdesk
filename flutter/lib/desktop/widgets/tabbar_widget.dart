@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/pages/view_camera_page.dart';
+import 'package:flutter_hbb/linkdesk/apple_theme.dart';
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -525,10 +526,16 @@ class _DesktopTabState extends State<DesktopTab>
   Widget build(BuildContext context) {
     return Column(children: [
       Obx(() {
+        final hideForUnifiedGdeskHome = tabType == DesktopTabType.main &&
+            isHideSingleItem() &&
+            !bind.isIncomingOnly();
         if (stateGlobal.showTabBar.isTrue &&
+            !hideForUnifiedGdeskHome &&
             !(kUseCompatibleUiMode && isHideSingleItem())) {
           final showBottomDivider = _showTabBarBottomDivider(tabType);
-          return SizedBox(
+          final isRemoteChrome = tabType == DesktopTabType.remoteScreen ||
+              tabType == DesktopTabType.terminal;
+          Widget bar = SizedBox(
             height: _kTabBarHeight,
             child: Column(
               children: [
@@ -538,12 +545,25 @@ class _DesktopTabState extends State<DesktopTab>
                   child: _buildBar(),
                 ),
                 if (showBottomDivider)
-                  const Divider(
+                  Divider(
                     height: 1,
+                    color: isRemoteChrome
+                        ? Colors.white.withOpacity(0.08)
+                        : null,
                   ),
               ],
             ),
           );
+          if (isRemoteChrome) {
+            bar = Theme(
+              data: MyTheme.darkTheme,
+              child: ColoredBox(
+                color: const Color(0xFF1A1A1D),
+                child: bar,
+              ),
+            );
+          }
+          return bar;
         } else {
           return Offstage();
         }
@@ -647,21 +667,32 @@ class _DesktopTabState extends State<DesktopTab>
                           width: 78,
                         )),
                     Offstage(
-                      offstage: kUseCompatibleUiMode || isMacOS,
+                      offstage: kUseCompatibleUiMode ||
+                          isMacOS ||
+                          (controller.tabType == DesktopTabType.main &&
+                              isHideSingleItem()),
                       child: Row(children: [
                         Offstage(
                           offstage: !showLogo,
-                          child: loadIcon(16),
+                          child: const AppleBrandMark(size: 16),
                         ),
                         Offstage(
                             offstage: !showTitle,
-                            child: const Text(
+                            child: Text(
                               "RustDesk",
-                              style: TextStyle(fontSize: 13),
-                            ).marginOnly(left: 2))
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.1,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.color,
+                              ),
+                            ).marginOnly(left: 6))
                       ]).marginOnly(
-                        left: 5,
-                        right: 10,
+                        left: 10,
+                        right: 12,
                       ),
                     ),
                     Expanded(
@@ -1476,28 +1507,28 @@ class TabbarTheme extends ThemeExtension<TabbarTheme> {
       required this.selectedTabBackgroundColor});
 
   static const light = TabbarTheme(
-      selectedTabIconColor: MyTheme.accent,
-      unSelectedTabIconColor: Color.fromARGB(255, 162, 203, 241),
-      selectedTextColor: Colors.black,
-      unSelectedTextColor: Color.fromARGB(255, 112, 112, 112),
-      selectedIconColor: Color.fromARGB(255, 26, 26, 26),
-      unSelectedIconColor: Color.fromARGB(255, 96, 96, 96),
-      dividerColor: Color.fromARGB(255, 238, 238, 238),
-      hoverColor: Colors.white54,
-      closeHoverColor: Colors.white,
-      selectedTabBackgroundColor: Colors.white54);
+      selectedTabIconColor: Color(0xFF0071E3),
+      unSelectedTabIconColor: Color(0xFF8E8E93),
+      selectedTextColor: Color(0xFF1D1D1F),
+      unSelectedTextColor: Color(0xFF6E6E73),
+      selectedIconColor: Color(0xFF1D1D1F),
+      unSelectedIconColor: Color(0xFF6E6E73),
+      dividerColor: Color(0xFFE5E5EA),
+      hoverColor: Color(0xFFEAEAEF),
+      closeHoverColor: Color(0xFFE5E5EA),
+      selectedTabBackgroundColor: Color(0xFFFFFFFF));
 
   static const dark = TabbarTheme(
-      selectedTabIconColor: MyTheme.accent,
-      unSelectedTabIconColor: Color.fromARGB(255, 30, 65, 98),
-      selectedTextColor: Colors.white,
-      unSelectedTextColor: Color.fromARGB(255, 192, 192, 192),
-      selectedIconColor: Color.fromARGB(255, 192, 192, 192),
-      unSelectedIconColor: Color.fromARGB(255, 255, 255, 255),
-      dividerColor: Color.fromARGB(255, 64, 64, 64),
-      hoverColor: Colors.black26,
-      closeHoverColor: Colors.black,
-      selectedTabBackgroundColor: Colors.black26);
+      selectedTabIconColor: Color(0xFF0A84FF),
+      unSelectedTabIconColor: Color(0xFF8E8E93),
+      selectedTextColor: Color(0xFFF5F5F7),
+      unSelectedTextColor: Color(0xFFA1A1A6),
+      selectedIconColor: Color(0xFFE5E5EA),
+      unSelectedIconColor: Color(0xFFA1A1A6),
+      dividerColor: Color(0x18FFFFFF),
+      hoverColor: Color(0xFF2C2C30),
+      closeHoverColor: Color(0xFF3A3A3F),
+      selectedTabBackgroundColor: Color(0xFF26262B));
 
   @override
   ThemeExtension<TabbarTheme> copyWith({

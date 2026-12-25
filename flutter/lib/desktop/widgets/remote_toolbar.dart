@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,10 @@ import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
+import 'package:flutter_hbb/linkdesk/remote_session_chrome.dart';
+import 'package:flutter_hbb/linkdesk/session_popover_host.dart';
+import 'package:flutter_hbb/linkdesk/toolbar_collapse_controller.dart';
+import 'package:flutter_hbb/linkdesk/toolbar_dock_motion.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -51,6 +56,19 @@ String _toolbarEdgeToString(_ToolbarEdge e) {
       return 'bottom';
     case _ToolbarEdge.left:
       return 'left';
+  }
+}
+
+LinkDeskDockEdge _toDockEdge(_ToolbarEdge e) {
+  switch (e) {
+    case _ToolbarEdge.top:
+      return LinkDeskDockEdge.top;
+    case _ToolbarEdge.right:
+      return LinkDeskDockEdge.right;
+    case _ToolbarEdge.bottom:
+      return LinkDeskDockEdge.bottom;
+    case _ToolbarEdge.left:
+      return LinkDeskDockEdge.left;
   }
 }
 
@@ -325,20 +343,20 @@ class ToolbarState {
 }
 
 class _ToolbarTheme {
-  static const Color blueColor = MyTheme.button;
-  static const Color hoverBlueColor = MyTheme.accent;
-  static Color inactiveColor = Colors.grey[800]!;
-  static Color hoverInactiveColor = Colors.grey[850]!;
+  static const Color blueColor = Color(0x17FFFFFF);
+  static const Color hoverBlueColor = Color(0x2EFFFFFF);
+  static const Color inactiveColor = Color(0x0DFFFFFF);
+  static const Color hoverInactiveColor = Color(0x24FFFFFF);
 
-  static const Color redColor = Colors.redAccent;
-  static const Color hoverRedColor = Colors.red;
+  static const Color redColor = Color(0xCCFF453A);
+  static const Color hoverRedColor = Color(0xFFFF453A);
   // kMinInteractiveDimension
   static const double height = 20.0;
   static const double dividerHeight = 12.0;
 
-  static const double buttonSize = 32;
+  static const double buttonSize = 28;
   static const double buttonHMargin = 2;
-  static const double buttonVMargin = 6;
+  static const double buttonVMargin = 4;
   static const double iconRadius = 8;
   static const double elevation = 3;
 
@@ -444,6 +462,7 @@ class RemoteToolbar extends StatefulWidget {
   final Function(int, Function(bool)) onEnterOrLeaveImageSetter;
   final Function(int) onEnterOrLeaveImageCleaner;
   final Function(VoidCallback) setRemoteState;
+  final VoidCallback? onRestoreRemoteFocus;
 
   RemoteToolbar({
     Key? key,
@@ -453,6 +472,7 @@ class RemoteToolbar extends StatefulWidget {
     required this.onEnterOrLeaveImageSetter,
     required this.onEnterOrLeaveImageCleaner,
     required this.setRemoteState,
+    this.onRestoreRemoteFocus,
   }) : super(key: key);
 
   @override
@@ -482,6 +502,146 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   bool _pendingDockingOptionSync = false;
   int _dockingOptionSyncSerial = 0;
   int _dragEpoch = 0;
+  late final ToolbarAutoCollapseController _collapseCtrl;
+  final List<Worker> _collapseWorkers = <Worker>[];
+  double? _pillDragLongAxisGrabOffset;
+  Size? _pillDragToolbarSize;
+
+  void _onPillPanStart(DragStartDetails details) {
+    final mediaSize = MediaQueryData.fromView(View.of(context)).size;
+    final currentEdge = _edge.value;
+    final toolbarSize = _toolbarSizeForEdge(currentEdge, _toolbarSize.value);
+    _pillDragToolbarSize = toolbarSize;
+    final toolbarOffset = _toolbarOffsetForEdge(
+      edge: currentEdge,
+      fraction: _fraction.value,
+      parentSize: mediaSize,
+      toolbarSize: toolbarSize,
+    );
+    final grab = details.globalPosition - toolbarOffset;
+    _pillDragLongAxisGrabOffset =
+        _isHorizontalEdge(currentEdge) ? grab.dx : grab.dy;
+    _collapseCtrl.setDragging(true);
+    _markToolbarDragEpoch();
+    _dragging.value = true;
+    _previewEdge.value = currentEdge;
+    _previewFraction.value = _fraction.value;
+  }
+
+  void _onPillPanUpdate(DragUpdateDetails details) {
+    if (_dragging.isFalse) return;
+    final cursor = details.globalPosition;
+    final mediaSize = MediaQueryData.fromView(View.of(context)).size;
+    var winner = _edge.value;
+    if (_multiEdgeEnabled.value) {
+      double rawDist(_ToolbarEdge e) {
+        switch (e) {
+          case _ToolbarEdge.top:
+            return cursor.dy;
+          case _ToolbarEdge.bottom:
+            return mediaSize.height - cursor.dy;
+          case _ToolbarEdge.left:
+            return cursor.dx;
+          case _ToolbarEdge.right:
+            return mediaSize.width - cursor.dx;
+        }
+      }
+
+      final previewed = _previewEdge.value;
+      var best = double.infinity;
+      for (final e in _ToolbarEdge.values) {
+        final biased = e == previewed ? rawDist(e) - 50.0 : rawDist(e);
+        if (biased < best) {
+          best = biased;
+          winner = e;
+        }
+      }
+    }
+    _previewEdge.value = winner;
+
+    final leftBound = double.tryParse(
+            bind.mainGetLocalOption(key: kOptionRemoteMenubarDragLeft)) ??
+        0.0;
+    final rightBound = double.tryParse(
+            bind.mainGetLocalOption(key: kOptionRemoteMenubarDragRight)) ??
+        1.0;
+    final toolbarSize = _toolbarSizeForEdge(winner, _pillDragToolbarSize);
+    final extent =
+        _isHorizontalEdge(winner) ? toolbarSize.width : toolbarSize.height;
+    final grabOffset =
+        _clampToolbarFraction(_pillDragLongAxisGrabOffset ?? extent / 2, 0, extent);
+    final double frac;
+    if (winner == _ToolbarEdge.top || winner == _ToolbarEdge.bottom) {
+      frac = _fractionForAlignedDrag(
+        cursor: cursor.dx,
+        grabOffset: grabOffset,
+        parentExtent: mediaSize.width,
+        toolbarExtent: toolbarSize.width,
+        left: leftBound,
+        right: rightBound,
+      );
+    } else {
+      final bounds = _fractionBoundsForEdge(winner, leftBound, rightBound);
+      frac = _fractionForAlignedDrag(
+        cursor: cursor.dy,
+        grabOffset: grabOffset,
+        parentExtent: mediaSize.height,
+        toolbarExtent: toolbarSize.height,
+        left: bounds.left,
+        right: bounds.right,
+      );
+    }
+    _previewFraction.value = frac;
+  }
+
+  void _onPillPanEnd() {
+    final newEdge = _previewEdge.value;
+    final frac = _previewFraction.value;
+    _previewEdge.value = null;
+    _previewFraction.value = null;
+    _dragging.value = false;
+    _collapseCtrl.setDragging(false);
+    _pillDragLongAxisGrabOffset = null;
+    _pillDragToolbarSize = null;
+    _markToolbarDragEpoch();
+    _syncDockingOptionsAfterDragIfNeeded();
+    if (newEdge == null || frac == null) return;
+    _edge.value = newEdge;
+    _fraction.value = frac;
+    _cacheToolbarDockingOptions(
+      sessionId: widget.ffi.sessionId,
+      edge: newEdge,
+      fraction: frac,
+      multiEdgeEnabled: _multiEdgeEnabled.value,
+    );
+    bind.sessionPeerOption(
+      sessionId: widget.ffi.sessionId,
+      name: kOptionRemoteMenubarEdge,
+      value: _toolbarEdgeToString(newEdge),
+    );
+    bind.sessionPeerOption(
+      sessionId: widget.ffi.sessionId,
+      name: kOptionRemoteMenubarFraction,
+      value: frac.toString(),
+    );
+    if (!_multiEdgeEnabled.value) {
+      bind.sessionPeerOption(
+        sessionId: widget.ffi.sessionId,
+        name: _legacyRemoteMenubarDragX,
+        value: frac.toString(),
+      );
+    }
+  }
+
+  void _onPillPanCancel() {
+    if (_dragging.isFalse) return;
+    _previewEdge.value = null;
+    _previewFraction.value = null;
+    _dragging.value = false;
+    _collapseCtrl.setDragging(false);
+    _pillDragLongAxisGrabOffset = null;
+    _pillDragToolbarSize = null;
+  }
 
   int get windowId => stateGlobal.windowId;
 
@@ -645,16 +805,54 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       widget.state.init(widget.ffi.sessionId);
     });
 
+    _collapseCtrl = ToolbarAutoCollapseController(
+      pinned: widget.state.pin,
+      collapsed: widget.state.collapse.value,
+      hoverExpandEnabled: LinkDeskToolbarPrefs.hoverExpand.value,
+      onExpand: () {
+        if (mounted && collapse.isTrue) {
+          collapse.value = false;
+        }
+      },
+      onCollapse: () {
+        if (mounted && collapse.isFalse) {
+          collapse.value = true;
+        }
+      },
+    );
+
+    _collapseWorkers.addAll([
+      ever(widget.state._pin, (bool p) {
+        _collapseCtrl.syncExternalState(pinned: p);
+      }),
+      ever(widget.state.collapse, (bool c) {
+        _collapseCtrl.syncExternalState(collapsed: c);
+      }),
+      ever(LinkDeskPopoverState.isOpen, (bool open) {
+        _collapseCtrl.setPopoverOpen(open);
+      }),
+      ever(_dragging, (bool d) {
+        _collapseCtrl.setDragging(d);
+      }),
+      ever(LinkDeskToolbarPrefs.hoverExpand, (bool enabled) {
+        _collapseCtrl.syncExternalState(hoverExpandEnabled: enabled);
+      }),
+    ]);
+
     _debouncerHide = Debouncer<int>(
-      Duration(milliseconds: 5000),
+      const Duration(milliseconds: 2200),
       onChanged: _debouncerHideProc,
       initialValue: 0,
     );
 
     widget.onEnterOrLeaveImageSetter(identityHashCode(this), (enter) {
       if (enter) {
-        triggerAutoHide();
         _isCursorOverImage = true;
+        if (widget.ffi.connType == ConnType.defaultConn) {
+          _collapseCtrl.onCanvasPointerEnter();
+        } else {
+          triggerAutoHide();
+        }
       } else {
         _isCursorOverImage = false;
       }
@@ -670,7 +868,12 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   }
 
   _debouncerHideProc(int v) {
-    if (!pin && collapse.isFalse && _isCursorOverImage && _dragging.isFalse) {
+    if (widget.ffi.connType == ConnType.defaultConn) return;
+    if (!pin &&
+        collapse.isFalse &&
+        _isCursorOverImage &&
+        _dragging.isFalse &&
+        !LinkDeskPopoverState.isOpen.value) {
       collapse.value = true;
     }
   }
@@ -678,6 +881,11 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   @override
   dispose() {
     ++_dockingOptionSyncSerial;
+    for (final w in _collapseWorkers) {
+      w.dispose();
+    }
+    _collapseWorkers.clear();
+    _collapseCtrl.dispose();
     widget.onEnterOrLeaveImageCleaner(identityHashCode(this));
     super.dispose();
   }
@@ -708,13 +916,34 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         }
       });
 
-      final toolbar = Align(
+      final useLinkDeskMotion = widget.ffi.connType == ConnType.defaultConn;
+      final toolbar = AnimatedAlign(
+        duration: _dragging.isTrue
+            ? Duration.zero
+            : const Duration(milliseconds: 240),
+        curve: const Cubic(0.22, 1.0, 0.36, 1.0),
         alignment: _alignmentForEdge(edge, _fraction.value),
         child: KeyedSubtree(
           key: _toolbarKey,
-          child: collapse.isFalse
-              ? _buildToolbar(context, edge, isHorizontal)
-              : _buildDraggableCollapse(context, edge, isHorizontal),
+          child: useLinkDeskMotion
+              ? LinkDeskAnimatedToolbarDock(
+                  collapsed: collapse.isTrue,
+                  edge: _toDockEdge(edge),
+                  expandedChild: _buildToolbar(context, edge, isHorizontal),
+                  collapsedChild:
+                      _buildDraggableCollapse(context, edge, isHorizontal),
+                  onAnimationSettled: () {
+                    if (!mounted || _dragging.isTrue) return;
+                    final ro = _toolbarKey.currentContext?.findRenderObject();
+                    if (ro is RenderBox && ro.hasSize) {
+                      final s = ro.size;
+                      if (_toolbarSize.value != s) _toolbarSize.value = s;
+                    }
+                  },
+                )
+              : (collapse.isFalse
+                  ? _buildToolbar(context, edge, isHorizontal)
+                  : _buildDraggableCollapse(context, edge, isHorizontal)),
         ),
       );
 
@@ -765,35 +994,50 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   Widget _buildDraggableCollapse(
       BuildContext context, _ToolbarEdge edge, bool isHorizontal) {
     return Obx(() {
-      if (collapse.isFalse && _dragging.isFalse) {
+      if (widget.ffi.connType != ConnType.defaultConn &&
+          collapse.isFalse &&
+          _dragging.isFalse) {
         triggerAutoHide();
       }
       final borderRadius = _collapseHandleBorderRadius(edge);
       return Offstage(
         offstage: _dragging.isTrue,
-        child: Material(
-          elevation: _ToolbarTheme.elevation,
-          shadowColor: MyTheme.color(context).shadow,
+        child: ClipRRect(
           borderRadius: borderRadius,
-          child: _DraggableShowHide(
-            id: widget.id,
-            ffi: widget.ffi,
-            sessionId: widget.ffi.sessionId,
-            dragging: _dragging,
-            fraction: _fraction,
-            edge: _edge,
-            previewEdge: _previewEdge,
-            previewFraction: _previewFraction,
-            toolbarSize: _toolbarSize,
-            markDragEpoch: _markToolbarDragEpoch,
-            syncDockingOptionsAfterDragIfNeeded:
-                _syncDockingOptionsAfterDragIfNeeded,
-            isHorizontal: isHorizontal,
-            multiEdgeEnabled: _multiEdgeEnabled.value,
-            toolbarState: widget.state,
-            setFullscreen: _setFullscreen,
-            setMinimize: _minimize,
-            borderRadius: borderRadius,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+            child: Material(
+              elevation: 0,
+              color: const Color(0xCC1C1C1E),
+              shape: RoundedRectangleBorder(
+                borderRadius: borderRadius,
+                side: BorderSide(color: Colors.white.withOpacity(0.14), width: 0.8),
+              ),
+              child: IconTheme(
+                data: const IconThemeData(color: Color(0xFFE5E5EA)),
+                child: _DraggableShowHide(
+                  id: widget.id,
+                  ffi: widget.ffi,
+                  sessionId: widget.ffi.sessionId,
+                  dragging: _dragging,
+                  fraction: _fraction,
+                  edge: _edge,
+                  previewEdge: _previewEdge,
+                  previewFraction: _previewFraction,
+                  toolbarSize: _toolbarSize,
+                  markDragEpoch: _markToolbarDragEpoch,
+                  syncDockingOptionsAfterDragIfNeeded:
+                      _syncDockingOptionsAfterDragIfNeeded,
+                  isHorizontal: isHorizontal,
+                  multiEdgeEnabled: _multiEdgeEnabled.value,
+                  toolbarState: widget.state,
+                  collapseController: _collapseCtrl,
+                  setFullscreen: _setFullscreen,
+                  setMinimize: _minimize,
+                  borderRadius: borderRadius,
+                ),
+              ),
+            ),
           ),
         ),
       );
@@ -857,43 +1101,120 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
-    final toolbarBorderRadius = BorderRadius.all(Radius.circular(4.0));
+    final useLinkDeskControlBar = widget.ffi.connType == ConnType.defaultConn;
+    final toolbarBorderRadius = BorderRadius.all(
+      Radius.circular(useLinkDeskControlBar
+          ? (isHorizontal ? 999.0 : 12.0)
+          : 14.0),
+    );
     // innerAxis: how the toolbar icons themselves flow.
     // outerAxis: how the toolbar block and the handle stack against each other
     // (perpendicular to the dock edge, so the handle hangs off the interior face).
     final innerAxis = isHorizontal ? Axis.horizontal : Axis.vertical;
     final outerAxis = isHorizontal ? Axis.vertical : Axis.horizontal;
     final spacer = isHorizontal
-        ? SizedBox(width: _ToolbarTheme.buttonHMargin * 2)
-        : SizedBox(height: _ToolbarTheme.buttonHMargin * 2);
-    final toolbarMaterial = Material(
-      elevation: _ToolbarTheme.elevation,
-      shadowColor: MyTheme.color(context).shadow,
-      borderRadius: toolbarBorderRadius,
-      color: Theme.of(context)
-          .menuBarTheme
-          .style
-          ?.backgroundColor
-          ?.resolve(MaterialState.values.toSet()),
-      child: SingleChildScrollView(
-        scrollDirection: innerAxis,
-        child: Theme(
-          data: themeData(),
-          child: _ToolbarTheme.borderWrapper(
-              context,
-              Flex(
-                direction: innerAxis,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  spacer,
-                  ...toolbarItems,
-                  spacer,
-                ],
+        ? const SizedBox(width: 4)
+        : const SizedBox(height: 4);
+    final toolbarMaterial = Obx(() {
+      final barOpacity = LinkDeskToolbarPrefs.opacity.value;
+      return Opacity(
+        opacity: barOpacity,
+        child: Container(
+          margin: isHorizontal
+              ? const EdgeInsets.only(top: 4)
+              : const EdgeInsets.symmetric(horizontal: 4),
+          decoration: BoxDecoration(
+            borderRadius: toolbarBorderRadius,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.24),
+                blurRadius: 18,
+                offset: const Offset(0, 5),
               ),
-              toolbarBorderRadius),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: toolbarBorderRadius,
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: Material(
+                elevation: 0,
+                borderRadius: toolbarBorderRadius,
+                color: const Color(0xD61A1A1D),
+                child: SingleChildScrollView(
+                  scrollDirection: innerAxis,
+                  child: Theme(
+                    data: themeData(),
+                    child: Container(
+                      padding: isHorizontal
+                          ? const EdgeInsets.symmetric(vertical: 2)
+                          : const EdgeInsets.symmetric(horizontal: 2),
+                      decoration: BoxDecoration(
+                        borderRadius: toolbarBorderRadius,
+                        border: Border.all(
+                          color: Colors.white.withOpacity(0.13),
+                          width: 0.75,
+                        ),
+                      ),
+                      child: Flex(
+                        direction: innerAxis,
+                        mainAxisSize: MainAxisSize.min,
+                        children: useLinkDeskControlBar
+                            ? [
+                                spacer,
+                                LinkDeskSessionControlBar(
+                                  id: widget.id,
+                                  ffi: widget.ffi,
+                                  pinned: pin,
+                                  direction: innerAxis,
+                                  onTogglePin: widget.state.switchPin,
+                                  onToggleFullscreen: _setFullscreen,
+                                  onCollapseToolbar: () =>
+                                      _collapseCtrl.onExplicitToggle(
+                                          nextCollapsed: true),
+                                  onRestoreRemoteFocus:
+                                      widget.onRestoreRemoteFocus,
+                                  onPopoverClosed: () =>
+                                      _collapseCtrl.setPopoverOpen(false),
+                                ),
+                                spacer,
+                              ]
+                            : [
+                                spacer,
+                                ...toolbarItems,
+                                spacer,
+                              ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
-      ),
-    );
+      );
+    });
+    if (useLinkDeskControlBar) {
+      // LinkDesk's expanded pill embeds Pin + Collapse directly inside the
+      // glass capsule and supports direct pan-dragging, so no dangling bottom
+      // handle ever protrudes underneath it (pinned or unpinned).
+      return MouseRegion(
+        onEnter: (_) => _collapseCtrl.onToolbarPointerEnter(),
+        onExit: (_) => _collapseCtrl.onToolbarPointerExit(),
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onPanStart: _onPillPanStart,
+          onPanUpdate: _onPillPanUpdate,
+          onPanEnd: (_) => _onPillPanEnd(),
+          onPanCancel: _onPillPanCancel,
+          child: Obx(() => AnimatedOpacity(
+                duration: const Duration(milliseconds: 140),
+                opacity: _dragging.isTrue ? 0.35 : 1.0,
+                child: toolbarMaterial,
+              )),
+        ),
+      );
+    }
     final handle = _buildDraggableCollapse(context, edge, isHorizontal);
     // The handle hangs off the interior face of the toolbar (away from the
     // docked edge), centered along that face by the Flex's default cross-axis
@@ -930,9 +1251,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         padding: MaterialStatePropertyAll(EdgeInsets.zero),
         elevation: MaterialStatePropertyAll(0),
         shape: MaterialStatePropertyAll(BeveledRectangleBorder()),
-      ).copyWith(
-              backgroundColor:
-                  Theme.of(context).menuBarTheme.style?.backgroundColor)),
+        backgroundColor: MaterialStatePropertyAll(Colors.transparent),
+      )),
     );
   }
 }
@@ -3332,6 +3652,7 @@ class _DraggableShowHide extends StatefulWidget {
   final bool multiEdgeEnabled;
   final RxBool dragging;
   final ToolbarState toolbarState;
+  final ToolbarAutoCollapseController? collapseController;
   final BorderRadius borderRadius;
 
   final Function(bool) setFullscreen;
@@ -3353,6 +3674,7 @@ class _DraggableShowHide extends StatefulWidget {
     required this.multiEdgeEnabled,
     required this.dragging,
     required this.toolbarState,
+    this.collapseController,
     required this.setFullscreen,
     required this.setMinimize,
     required this.borderRadius,
@@ -3541,8 +3863,8 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
         axis: widget.multiEdgeEnabled ? null : Axis.horizontal,
         child: Icon(
           widget.isHorizontal ? Icons.drag_indicator : Icons.drag_handle,
-          size: 20,
-          color: MyTheme.color(context).drag_indicator,
+          size: 18,
+          color: const Color(0xFFD1D1D6),
         ),
         feedback: widget,
         onDragStarted: () {
@@ -3565,8 +3887,150 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
     );
   }
 
+  Widget _buildLinkDeskSlimHandle(BuildContext context) {
+    final isHoriz = widget.isHorizontal;
+    return Obx(() {
+      final isCollapsed = collapse.isTrue;
+      final delayMs =
+          int.tryParse(widget.ffi.qualityMonitorModel.data.delay ?? '');
+      final dotColor = delayMs == null
+          ? const Color(0xFF8E8E93)
+          : (delayMs <= 35
+              ? const Color(0xFF30D158)
+              : (delayMs <= 100
+                  ? const Color(0xFFFF9F0A)
+                  : const Color(0xFFFF453A)));
+
+      Widget pill = Container(
+        width: isHoriz ? (isCollapsed ? 62 : 42) : (isCollapsed ? 14 : 11),
+        height: isHoriz ? (isCollapsed ? 14 : 11) : (isCollapsed ? 62 : 42),
+        alignment: Alignment.center,
+        child: isHoriz
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isCollapsed) ...[
+                    Container(
+                      width: 5,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        color: dotColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                  ],
+                  Container(
+                    width: isCollapsed ? 24 : 20,
+                    height: 3,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(isCollapsed ? 0.52 : 0.36),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ],
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isCollapsed) ...[
+                    Container(
+                      width: 5,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        color: dotColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                  ],
+                  Container(
+                    width: 3,
+                    height: isCollapsed ? 24 : 20,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(isCollapsed ? 0.52 : 0.36),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ],
+              ),
+      );
+
+      pill = Listener(
+        onPointerDown: (event) => _lastPointerDown = event.position,
+        child: Draggable(
+          axis: widget.multiEdgeEnabled ? null : Axis.horizontal,
+          feedback: Material(
+            color: Colors.transparent,
+            child: Container(
+              width: isHoriz ? 52 : 12,
+              height: isHoriz ? 12 : 52,
+              decoration: BoxDecoration(
+                color: const Color(0xCC1C1C1E),
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+          ),
+          onDragStarted: () {
+            widget.collapseController?.setDragging(true);
+            widget.markDragEpoch();
+            final pointerDown = _lastPointerDown;
+            if (pointerDown != null) {
+              _ensureDragGrabOffset(pointerDown);
+            }
+            widget.dragging.value = true;
+            widget.previewEdge.value = widget.edge.value;
+            widget.previewFraction.value = widget.fraction.value;
+          },
+          onDragUpdate: (details) => _updatePreview(details.globalPosition),
+          onDragEnd: (_) => _commitPreview(),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) {
+              if (isCollapsed) {
+                widget.collapseController?.onHandleHoverEnter();
+              } else {
+                widget.collapseController?.onToolbarPointerEnter();
+              }
+            },
+            onExit: (_) {
+              if (isCollapsed) {
+                widget.collapseController?.onHandleHoverExit();
+              }
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (widget.collapseController != null) {
+                  widget.collapseController!.onExplicitToggle(
+                    nextCollapsed: !isCollapsed,
+                  );
+                } else {
+                  widget.toolbarState.switchCollapse(widget.sessionId);
+                }
+              },
+              child: Tooltip(
+                message: isCollapsed
+                    ? (LinkDeskToolbarPrefs.hoverExpand.value
+                        ? '停顿或点击展开控制条（可拖拽移动位置）'
+                        : '点击展开控制条（可拖拽移动位置）')
+                    : '点击收起控制条（可拖拽移动位置）',
+                child: pill,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      return pill;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.ffi.connType == ConnType.defaultConn && !isWebDesktop) {
+      return _buildLinkDeskSlimHandle(context);
+    }
     final ButtonStyle buttonStyle = ButtonStyle(
       minimumSize: MaterialStateProperty.all(const Size(0, 0)),
       padding: MaterialStateProperty.all(EdgeInsets.zero),
@@ -3664,23 +4128,23 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
       ],
     );
     return TextButtonTheme(
-      data: TextButtonThemeData(style: buttonStyle),
+      data: TextButtonThemeData(
+        style: buttonStyle.copyWith(
+          foregroundColor:
+              const MaterialStatePropertyAll(Color(0xFFE5E5EA)),
+        ),
+      ),
       child: Container(
+        padding: widget.isHorizontal
+            ? const EdgeInsets.symmetric(horizontal: 6)
+            : const EdgeInsets.symmetric(vertical: 6),
         decoration: BoxDecoration(
-          color: Theme.of(context)
-              .menuBarTheme
-              .style
-              ?.backgroundColor
-              ?.resolve(MaterialState.values.toSet()),
-          border: Border.all(
-            color: _ToolbarTheme.borderColor(context),
-            width: 1,
-          ),
+          color: Colors.transparent,
           borderRadius: widget.borderRadius,
         ),
         child: SizedBox(
-          height: widget.isHorizontal ? 20 : null,
-          width: widget.isHorizontal ? null : 20,
+          height: widget.isHorizontal ? 22 : null,
+          width: widget.isHorizontal ? null : 22,
           child: child,
         ),
       ),

@@ -195,6 +195,17 @@ extern "C" {
     pub fn CGDisplayBounds(display: u32) -> CGRect;
     pub fn BackingScaleFactor(display: u32) -> f32;
 
+    pub fn MacSCCapturerCreate(
+        display_id: u32,
+        width: usize,
+        height: usize,
+        show_cursor: bool,
+        queue_depth: i8,
+        callback: extern "C" fn(*mut c_void, IOSurfaceRef),
+        ctx: *mut c_void,
+    ) -> *mut c_void;
+    pub fn MacSCCapturerDestroy(capturer: *mut c_void);
+
     // IOSurface
 
     pub fn IOSurfaceGetAllocSize(buffer: IOSurfaceRef) -> usize;

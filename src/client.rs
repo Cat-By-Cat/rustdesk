@@ -3051,10 +3051,9 @@ impl LoginConfigHandler {
         if get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y" {
             return String::new();
         }
-        let l = self.lock_after_session_end.v;
         let a = !self.get_option("auto-login").is_empty();
         let p = self.get_option("os-password");
-        if !p.is_empty() && l && a {
+        if !p.is_empty() && a {
             p
         } else {
             "".to_owned()
@@ -4519,8 +4518,9 @@ pub fn auto_login(p: String, pi: &PeerInfo, interface: impl Interface) {
         return;
     }
     std::thread::spawn(move || {
-        activate_os(&interface, true);
-        std::thread::sleep(Duration::from_millis(1200));
+        // Give the peer session a brief moment to settle without blindly clicking (3, 3)
+        // on unlocked desktops; the server verifies `is_logon_screen()` before waking/typing.
+        std::thread::sleep(Duration::from_millis(600));
         let mut msg_out = Message::new();
         msg_out.set_os_login(OSLogin {
             password: p,
@@ -5896,6 +5896,16 @@ mod auto_login_tests {
 
         assert!(hidden.is_empty());
         assert_eq!(visible, "saved");
+    }
+
+    #[test]
+    fn auto_login_runs_without_lock_after_session_end() {
+        let mut login = LoginConfigHandler::default();
+        login.config.lock_after_session_end.v = false;
+        let options = &mut login.config.options;
+        options.insert("auto-login".into(), "Y".into());
+        options.insert("os-password".into(), "unlock-me".into());
+        assert_eq!(login.should_auto_login(), "unlock-me");
     }
 }
 

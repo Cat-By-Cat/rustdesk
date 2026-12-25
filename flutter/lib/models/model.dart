@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/linkdesk/desktop_thumbnail_store.dart';
 import 'package:flutter_hbb/mcp/mcp_utils.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
@@ -496,8 +497,21 @@ class FfiModel with ChangeNotifier {
 
   _handleScreenshot(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) {
+    final manualPending = timerScreenshot != null;
     timerScreenshot?.cancel();
     timerScreenshot = null;
+    if (!manualPending &&
+        DesktopThumbnailStore.consumeSilentCapture(sessionId)) {
+      final msg = evt['msg'] ?? '';
+      if (msg.isEmpty) {
+        unawaited(DesktopThumbnailStore.saveFromRustCache(
+          sessionId: sessionId,
+          peerId: peerId,
+        ));
+      }
+      return;
+    }
+    DesktopThumbnailStore.clearSilentCapture(sessionId);
     final msg = evt['msg'] ?? '';
     final msgBoxType = 'custom-nook-nocancel-hasclose';
     final msgBoxTitle = 'Take screenshot';
@@ -1208,17 +1222,102 @@ class FfiModel with ChangeNotifier {
     clearWaitingForImage(dialogManager, sessionId);
     dialogManager.show(
       (setState, close, context) => CustomAlertDialog(
-          title: null,
-          content: SelectionArea(child: msgboxContent(type, title, text)),
-          actions: [
-            dialogButton("Cancel", onPressed: onClose, isOutline: true)
-          ],
-          onCancel: onClose),
+        darkGlass: true,
+        contentBoxConstraints: const BoxConstraints(maxWidth: 340),
+        title: null,
+        content: SelectionArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      valueColor: AlwaysStoppedAnimation(Color(0xFF30D158)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      translate(text),
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFFF5F5F7),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                '对方屏幕若处于休眠、锁屏或静止状态，可点击「刷新画面」主动拉取首帧。',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFFA1A1A6),
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: onClose,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFFD1D1D6),
+              side: BorderSide(color: Colors.white.withOpacity(0.16)),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: const Size(0, 30),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Text(translate('Cancel'),
+                style: const TextStyle(fontSize: 12)),
+          ),
+          OutlinedButton(
+            onPressed: () => reconnect(dialogManager, sessionId, false),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFFE5E5EA),
+              side: BorderSide(color: Colors.white.withOpacity(0.16)),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              minimumSize: const Size(0, 30),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
+            ),
+            child: const Text('重连', style: TextStyle(fontSize: 12)),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              sessionRefreshVideo(sessionId, pi);
+              showToast('已请求刷新画面');
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0A84FF),
+              foregroundColor: Colors.white,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              minimumSize: const Size(0, 30),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
+            ),
+            child: const Text('刷新画面', style: TextStyle(fontSize: 12)),
+          ),
+        ],
+        onCancel: onClose,
+      ),
       tag: '$sessionId-waiting-for-image',
     );
     waitForImageDialogShow.value = true;
     waitForImageTimer = Timer(Duration(milliseconds: 1500), () {
-      if (waitForFirstImage.isTrue && !isRefreshing) {
+      // Restrict legacy empty-password wake heuristic strictly to Windows peers.
+      if (waitForFirstImage.isTrue &&
+          !isRefreshing &&
+          _pi.platform == kPeerPlatformWindows) {
         bind.sessionInputOsPassword(sessionId: sessionId, value: '');
       }
     });

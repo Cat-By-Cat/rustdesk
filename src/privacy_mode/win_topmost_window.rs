@@ -76,6 +76,7 @@ pub struct PrivacyModeImpl {
     conn_id: i32,
     handlers: WindowHandlers,
     hwnd: u64,
+    using_custom_overlay: bool,
 }
 
 impl PrivacyMode for PrivacyModeImpl {
@@ -95,6 +96,20 @@ impl PrivacyMode for PrivacyModeImpl {
         if self.check_on_conn_id(conn_id)? {
             log::debug!("Privacy mode of conn {} is already on", conn_id);
             return Ok(true);
+        }
+
+        if super::custom_image::configured_custom_image().is_some() {
+            match self.turn_on_custom_overlay(conn_id) {
+                Ok(()) => return Ok(true),
+                Err(e) => {
+                    log::warn!(
+                        "Custom privacy image overlay failed, falling back to default blackout: {}",
+                        e
+                    );
+                    self.stop();
+                    self.using_custom_overlay = false;
+                }
+            }
         }
 
         let exe_file = std::env::current_exe()?;
@@ -129,6 +144,26 @@ impl PrivacyMode for PrivacyModeImpl {
         state: Option<PrivacyModeState>,
     ) -> ResultType<()> {
         self.check_off_conn_id(conn_id)?;
+        if self.using_custom_overlay {
+            super::win_input::unhook()?;
+            close_custom_privacy_windows();
+            std::thread::sleep(Duration::from_millis(120));
+            self.stop();
+            self.using_custom_overlay = false;
+            if self.conn_id != INVALID_PRIVACY_MODE_CONN_ID {
+                if let Some(state) = state {
+                    allow_err!(super::set_privacy_mode_state(
+                        conn_id,
+                        state,
+                        self.impl_key.clone(),
+                        1_000
+                    ));
+                }
+                self.conn_id = INVALID_PRIVACY_MODE_CONN_ID.to_owned();
+                self.hwnd = 0;
+            }
+            return Ok(());
+        }
         super::win_input::unhook()?;
         let hwnds = find_privacy_hwnds()?;
         let hide_result = set_privacy_windows_visible(&hwnds, false);
@@ -180,7 +215,72 @@ impl PrivacyModeImpl {
                 hprocess: 0,
             },
             hwnd: 0,
+            using_custom_overlay: false,
         }
+    }
+
+    fn turn_on_custom_overlay(&mut self, conn_id: i32) -> ResultType<()> {
+        self.stop();
+        close_custom_privacy_windows();
+        let exe_file = std::env::current_exe()?;
+        let exe_str = exe_file.to_string_lossy().to_string();
+        let started_via_token = unsafe {
+            let session_id = WTSGetActiveConsoleSessionId();
+            let token = get_user_token(session_id, true);
+            if !token.is_null() {
+                let app_utf16: Vec<u16> = exe_str.encode_utf16().chain(Some(0)).collect();
+                let mut cmd_utf16: Vec<u16> = format!("\"{exe_str}\" --privacy-overlay")
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect();
+                let mut start_info: STARTUPINFOW = std::mem::zeroed();
+                start_info.cb = size_of::<STARTUPINFOW>() as _;
+                let mut proc_info: PROCESS_INFORMATION = std::mem::zeroed();
+                let ok = CreateProcessAsUserW(
+                    token,
+                    app_utf16.as_ptr(),
+                    cmd_utf16.as_mut_ptr(),
+                    NULL as _,
+                    NULL as _,
+                    FALSE,
+                    DETACHED_PROCESS,
+                    NULL,
+                    NULL as _,
+                    &mut start_info,
+                    &mut proc_info,
+                );
+                CloseHandle(token);
+                if ok != 0 {
+                    self.handlers.hthread = proc_info.hThread as _;
+                    self.handlers.hprocess = proc_info.hProcess as _;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if !started_via_token {
+            use std::os::windows::io::IntoRawHandle;
+            let child = std::process::Command::new(&exe_file)
+                .arg("--privacy-overlay")
+                .spawn()?;
+            self.handlers.hprocess = child.into_raw_handle() as _;
+        }
+        let visible_hwnds = wait_find_custom_privacy_hwnds(3_000)?;
+        let Some(&first_hwnd) = visible_hwnds.first() else {
+            bail!("No visible custom privacy window created");
+        };
+        if let Err(e) = super::win_input::hook() {
+            close_custom_privacy_windows();
+            self.stop();
+            return Err(e);
+        }
+        self.using_custom_overlay = true;
+        self.conn_id = conn_id;
+        self.hwnd = first_hwnd as _;
+        Ok(())
     }
 
     #[inline]
@@ -638,4 +738,62 @@ fn rect_covers(window_rect: &RECT, monitor_rect: &RECT) -> bool {
         && window_rect.top <= monitor_rect.top
         && window_rect.right >= monitor_rect.right
         && window_rect.bottom >= monitor_rect.bottom
+}
+
+fn find_custom_privacy_hwnds() -> ResultType<Vec<HWND>> {
+    let class_name = CString::new(super::win_custom_overlay::CUSTOM_PRIVACY_WINDOW_CLASS)?;
+    let wndname = CString::new(super::win_custom_overlay::CUSTOM_PRIVACY_WINDOW_NAME)?;
+    let mut hwnds = Vec::new();
+    unsafe {
+        let mut after = NULL as _;
+        loop {
+            let hwnd = FindWindowExA(
+                NULL as _,
+                after,
+                class_name.as_ptr() as _,
+                wndname.as_ptr() as _,
+            );
+            if hwnd.is_null() {
+                break;
+            }
+            hwnds.push(hwnd);
+            after = hwnd;
+        }
+    }
+    Ok(hwnds)
+}
+
+fn close_custom_privacy_windows() {
+    if let Ok(hwnds) = find_custom_privacy_hwnds() {
+        for hwnd in hwnds {
+            unsafe {
+                PostMessageA(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+}
+
+fn wait_find_custom_privacy_hwnds(msecs: u128) -> ResultType<Vec<HWND>> {
+    let monitor_rects = get_monitor_rects()?;
+    if monitor_rects.is_empty() {
+        bail!("No monitor found for custom privacy overlay");
+    }
+    let msecs = privacy_window_wait_millis(msecs, monitor_rects.len());
+    let tm_begin = Instant::now();
+    loop {
+        let hwnds = find_custom_privacy_hwnds()?;
+        let visible = filter_visible_hwnds(&hwnds);
+        let covered = count_covered_monitors(&visible, &monitor_rects);
+        if covered == monitor_rects.len() {
+            return Ok(visible);
+        }
+        if msecs == 0 || tm_begin.elapsed().as_millis() > msecs {
+            bail!(
+                "Expected custom privacy windows to cover {} monitors, covered {}",
+                monitor_rects.len(),
+                covered
+            );
+        }
+        std::thread::sleep(Duration::from_millis(PRIVACY_WINDOW_POLL_INTERVAL_MILLIS));
+    }
 }

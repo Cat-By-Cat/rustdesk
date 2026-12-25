@@ -588,8 +588,11 @@ class ServerModel with ChangeNotifier {
     Future.delayed(Duration.zero, () async {
       if (!hideCm) windowOnTop(null);
     });
-    // Only do the hidden task when on Desktop.
-    if (client.authorized && isDesktop) {
+    // Keep desktop control CM window visible so the controlled user always notices active control.
+    if (client.authorized &&
+        isDesktop &&
+        client.type_() != ClientType.remote &&
+        client.type_() != ClientType.camera) {
       cmHiddenTimer = Timer(const Duration(seconds: 3), () {
         if (!hideCm) windowManager.minimize();
         cmHiddenTimer = null;

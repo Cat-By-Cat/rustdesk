@@ -4,14 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/linkdesk/apple_theme.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 
 const double _kColumn1Width = 30;
-const double _kColumn4Width = 100;
-const double _kRowHeight = 60;
-const double _kTextLeftMargin = 20;
+const double _kColumn4Width = 96;
+const double _kRowHeight = 48;
+const double _kTextLeftMargin = 16;
 
 class _PortForward {
   int localPort;
@@ -95,30 +96,30 @@ class _PortForwardPageState extends State<PortForwardPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final p = ApplePalette.of(context);
     return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: p.canvas,
       body: FutureBuilder(future: () async {
         if (!widget.isRDP) {
           refreshTunnelConfig();
         }
       }(), builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.done) {
-          return Container(
-            decoration: BoxDecoration(
-                border: Border.all(
-                    width: 20,
-                    color: Theme.of(context).scaffoldBackgroundColor)),
+          return Padding(
+            padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 buildPrompt(context),
                 Flexible(
-                  child: Container(
-                    decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.background,
-                        border: Border.all(width: 1, color: MyTheme.border)),
-                    child:
-                        widget.isRDP ? buildRdp(context) : buildTunnel(context),
+                  child: AppleSurfaceCard(
+                    padding: EdgeInsets.zero,
+                    radius: AppleRadius.md,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(AppleRadius.md),
+                      child:
+                          widget.isRDP ? buildRdp(context) : buildTunnel(context),
+                    ),
                   ),
                 ),
               ],
@@ -131,30 +132,62 @@ class _PortForwardPageState extends State<PortForwardPage>
   }
 
   buildPrompt(BuildContext context) {
+    final p = ApplePalette.of(context);
     return Obx(() => Offstage(
           offstage: pfs.isEmpty && !widget.isRDP,
           child: Container(
-              height: 45,
-              color: const Color(0xFF007F00),
-              child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      translate('Listening ...'),
-                      style: const TextStyle(fontSize: 16, color: Colors.white),
-                    ),
-                    Text(
-                      translate('not_close_tcp_tip'),
-                      style: const TextStyle(
-                          fontSize: 10, color: Color(0xFFDDDDDD), height: 1.2),
-                    )
-                  ])).marginOnly(bottom: 8),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: p.greenSoft,
+              borderRadius: BorderRadius.circular(AppleRadius.md),
+              border: Border.all(color: p.green.withOpacity(0.28), width: 0.9),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: p.green,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        translate('Listening ...'),
+                        style: AppleText.body(p,
+                                size: 13.5, weight: FontWeight.w600)
+                            .copyWith(color: p.green),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        translate('not_close_tcp_tip'),
+                        style: AppleText.caption(p, size: 11.5),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ));
   }
 
   buildTunnel(BuildContext context) {
+    final p = ApplePalette.of(context);
     text(String label) => Expanded(
-        child: Text(translate(label)).marginOnly(left: _kTextLeftMargin));
+          child: Text(
+            translate(label),
+            style: AppleText.caption(p, size: 12)
+                .copyWith(fontWeight: FontWeight.w600),
+          ).marginOnly(left: _kTextLeftMargin),
+        );
 
     return Theme(
       data: Theme.of(context).copyWith(
@@ -166,15 +199,24 @@ class _PortForwardPageState extends State<PortForwardPage>
           itemBuilder: ((context, index) {
             if (index == 0) {
               return Container(
-                height: 25,
-                color: Theme.of(context).scaffoldBackgroundColor,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: p.controlFill.withOpacity(0.55),
+                  border: Border(bottom: BorderSide(color: p.hairline)),
+                ),
                 child: Row(children: [
                   text('Local Port'),
                   const SizedBox(width: _kColumn1Width),
                   text('Remote Host'),
                   text('Remote Port'),
                   SizedBox(
-                      width: _kColumn4Width, child: Text(translate('Action')))
+                    width: _kColumn4Width,
+                    child: Text(
+                      translate('Action'),
+                      style: AppleText.caption(p, size: 12)
+                          .copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
                 ]),
               );
             } else if (index == 1) {
@@ -187,51 +229,64 @@ class _PortForwardPageState extends State<PortForwardPage>
   }
 
   buildTunnelAddRow(BuildContext context) {
+    final p = ApplePalette.of(context);
     var portInputFormatter = [
       FilteringTextInputFormatter.allow(RegExp(
           r'^([0-9]|[1-9]\d|[1-9]\d{2}|[1-9]\d{3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])$'))
     ];
 
     return Container(
-      height: _kRowHeight,
-      decoration:
-          BoxDecoration(color: Theme.of(context).colorScheme.background),
+      height: 52,
+      decoration: BoxDecoration(
+        color: p.card,
+        border: Border(bottom: BorderSide(color: p.hairline)),
+      ),
       child: Row(children: [
         buildTunnelInputCell(context,
             controller: localPortController,
-            inputFormatters: portInputFormatter),
-        const SizedBox(
-            width: _kColumn1Width, child: Icon(Icons.arrow_forward_sharp)),
+            inputFormatters: portInputFormatter,
+            hint: '8080'),
+        SizedBox(
+            width: _kColumn1Width,
+            child: Icon(Icons.arrow_forward_rounded,
+                size: 16, color: p.inkTertiary)),
         buildTunnelInputCell(context,
             controller: remoteHostController, hint: 'localhost'),
         buildTunnelInputCell(context,
             controller: remotePortController,
-            inputFormatters: portInputFormatter),
-        ElevatedButton(
-          onPressed: () async {
-            int? localPort = int.tryParse(localPortController.text);
-            int? remotePort = int.tryParse(remotePortController.text);
-            if (localPort != null &&
-                remotePort != null &&
-                (remoteHostController.text.isEmpty ||
-                    remoteHostController.text.trim().isNotEmpty)) {
-              await bind.sessionAddPortForward(
-                  sessionId: _ffi.sessionId,
-                  localPort: localPort,
-                  remoteHost: remoteHostController.text.trim().isEmpty
-                      ? 'localhost'
-                      : remoteHostController.text.trim(),
-                  remotePort: remotePort);
-              localPortController.clear();
-              remoteHostController.clear();
-              remotePortController.clear();
-              refreshTunnelConfig();
-            }
-          },
-          child: Text(
-            translate('Add'),
+            inputFormatters: portInputFormatter,
+            hint: '80'),
+        SizedBox(
+          width: _kColumn4Width,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: AppleButton(
+              label: translate('Add'),
+              style: AppleButtonStyle.primary,
+              compact: true,
+              onPressed: () async {
+                int? localPort = int.tryParse(localPortController.text);
+                int? remotePort = int.tryParse(remotePortController.text);
+                if (localPort != null &&
+                    remotePort != null &&
+                    (remoteHostController.text.isEmpty ||
+                        remoteHostController.text.trim().isNotEmpty)) {
+                  await bind.sessionAddPortForward(
+                      sessionId: _ffi.sessionId,
+                      localPort: localPort,
+                      remoteHost: remoteHostController.text.trim().isEmpty
+                          ? 'localhost'
+                          : remoteHostController.text.trim(),
+                      remotePort: remotePort);
+                  localPortController.clear();
+                  remoteHostController.clear();
+                  remotePortController.clear();
+                  refreshTunnelConfig();
+                }
+              },
+            ),
           ),
-        ).marginSymmetric(horizontal: 10),
+        ),
       ]),
     );
   }
@@ -240,45 +295,75 @@ class _PortForwardPageState extends State<PortForwardPage>
       {required TextEditingController controller,
       List<TextInputFormatter>? inputFormatters,
       String? hint}) {
+    final p = ApplePalette.of(context);
     return Expanded(
       child: Padding(
-          padding: const EdgeInsets.all(10.0),
-          child: TextField(
-              controller: controller,
-              inputFormatters: inputFormatters,
-              decoration: InputDecoration(
-                hintText: hint,
-              )).workaroundFreezeLinuxMint()),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: TextField(
+          controller: controller,
+          inputFormatters: inputFormatters,
+          style: AppleText.mono(p, size: 13),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: hint,
+            hintStyle: AppleText.caption(p, size: 12.5),
+            filled: true,
+            fillColor: p.controlFill,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(AppleRadius.sm),
+              borderSide: BorderSide(color: p.hairline),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(AppleRadius.sm),
+              borderSide: BorderSide(color: p.hairline),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(AppleRadius.sm),
+              borderSide: BorderSide(color: p.accent),
+            ),
+          ),
+        ).workaroundFreezeLinuxMint(),
+      ),
     );
   }
 
   Widget buildTunnelDataRow(BuildContext context, _PortForward pf, int index) {
+    final p = ApplePalette.of(context);
     text(String label) => Expanded(
-        child: Text(label, style: const TextStyle(fontSize: 20))
+        child: Text(label, style: AppleText.mono(p, size: 13.5))
             .marginOnly(left: _kTextLeftMargin));
 
     return Container(
       height: _kRowHeight,
       decoration: BoxDecoration(
-          color: index % 2 == 0
-              ? MyTheme.currentThemeMode() == ThemeMode.dark
-                  ? const Color(0xFF202020)
-                  : const Color(0xFFF4F5F6)
-              : Theme.of(context).colorScheme.background),
+        color: index % 2 == 0 ? p.controlFill.withOpacity(0.32) : p.card,
+        border: Border(bottom: BorderSide(color: p.hairline.withOpacity(0.6))),
+      ),
       child: Row(children: [
         text(pf.localPort.toString()),
-        const SizedBox(width: _kColumn1Width),
+        SizedBox(
+            width: _kColumn1Width,
+            child: Icon(Icons.arrow_forward_rounded,
+                size: 15, color: p.inkTertiary)),
         text(pf.remoteHost),
         text(pf.remotePort.toString()),
         SizedBox(
           width: _kColumn4Width,
-          child: IconButton(
-            icon: const Icon(Icons.close),
-            onPressed: () async {
-              await bind.sessionRemovePortForward(
-                  sessionId: _ffi.sessionId, localPort: pf.localPort);
-              refreshTunnelConfig();
-            },
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: IconButton(
+              iconSize: 17,
+              splashRadius: 16,
+              tooltip: translate('Remove'),
+              icon: Icon(Icons.close_rounded, color: p.inkSecondary),
+              onPressed: () async {
+                await bind.sessionRemovePortForward(
+                    sessionId: _ffi.sessionId, localPort: pf.localPort);
+                refreshTunnelConfig();
+              },
+            ),
           ),
         ),
       ]),
@@ -297,13 +382,18 @@ class _PortForwardPageState extends State<PortForwardPage>
   }
 
   buildRdp(BuildContext context) {
+    final p = ApplePalette.of(context);
     text1(String label) => Expanded(
-        child: Text(translate(label)).marginOnly(left: _kTextLeftMargin));
+          child: Text(
+            translate(label),
+            style: AppleText.caption(p, size: 12)
+                .copyWith(fontWeight: FontWeight.w600),
+          ).marginOnly(left: _kTextLeftMargin),
+        );
     text2(String label) => Expanded(
-            child: Text(
-          label,
-          style: const TextStyle(fontSize: 20),
-        ).marginOnly(left: _kTextLeftMargin));
+          child: Text(label, style: AppleText.mono(p, size: 13.5))
+              .marginOnly(left: _kTextLeftMargin),
+        );
     return Theme(
       data: Theme.of(context)
           .copyWith(colorScheme: Theme.of(context).colorScheme),
@@ -313,8 +403,11 @@ class _PortForwardPageState extends State<PortForwardPage>
           itemBuilder: ((context, index) {
             if (index == 0) {
               return Container(
-                height: 25,
-                color: Theme.of(context).scaffoldBackgroundColor,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: p.controlFill.withOpacity(0.55),
+                  border: Border(bottom: BorderSide(color: p.hairline)),
+                ),
                 child: Row(children: [
                   text1('Local Port'),
                   const SizedBox(width: _kColumn1Width),
@@ -324,28 +417,28 @@ class _PortForwardPageState extends State<PortForwardPage>
               );
             } else {
               return Container(
-                height: _kRowHeight,
-                decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.background),
+                height: 52,
+                color: p.card,
                 child: Row(children: [
                   Expanded(
                     child: Align(
                       alignment: Alignment.centerLeft,
-                      child: SizedBox(
-                        width: 120,
-                        child: ElevatedButton(
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: _kTextLeftMargin),
+                        child: AppleButton(
+                          label: translate('New RDP'),
+                          style: AppleButtonStyle.primary,
+                          compact: true,
                           onPressed: () =>
                               bind.sessionNewRdp(sessionId: _ffi.sessionId),
-                          child: Text(
-                            translate('New RDP'),
-                          ),
-                        ).marginSymmetric(vertical: 10),
-                      ).marginOnly(left: 20),
+                        ),
+                      ),
                     ),
                   ),
-                  const SizedBox(
+                  SizedBox(
                       width: _kColumn1Width,
-                      child: Icon(Icons.arrow_forward_sharp)),
+                      child: Icon(Icons.arrow_forward_rounded,
+                          size: 15, color: p.inkTertiary)),
                   text2('localhost'),
                   text2('RDP'),
                 ]),

@@ -338,10 +338,9 @@ pub fn session_take_screenshot(session_id: SessionID, display: usize) {
 pub fn session_take_mcp_screenshot(session_id: SessionID, display: usize, request_id: String) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
-        s.take_screenshot(
-            display as _,
-            crate::flutter_mcp::screenshot_sid(&session_id, &request_id),
-        );
+        let sid = crate::flutter_mcp::screenshot_sid(&session_id, &request_id);
+        crate::flutter_mcp::register_screenshot_request(&sid);
+        s.take_screenshot(display as _, sid);
     }
 }
 

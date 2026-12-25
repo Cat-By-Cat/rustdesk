@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:extended_text/extended_text.dart';
@@ -14,6 +13,8 @@ import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
 import 'package:flutter_hbb/desktop/widgets/list_search_action_listener.dart';
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/linkdesk/apple_theme.dart';
+import 'package:flutter_hbb/linkdesk/remote_drop_transfer.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
@@ -85,7 +86,6 @@ class _FileManagerPageState extends State<FileManagerPage>
     with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   final _mouseFocusScope = Rx<MouseFocusScope>(MouseFocusScope.none);
 
-  final _dropMaskVisible = false.obs; // TODO impl drop mask
   final _overlayKeyState = OverlayKeyState();
   final _uniqueKey = UniqueKey();
 
@@ -170,15 +170,26 @@ class _FileManagerPageState extends State<FileManagerPage>
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           body: Row(
             children: [
-              if (!isWeb)
+              if (!isWeb) ...[
                 Flexible(
                     flex: 3,
                     child: dropArea(FileManagerView(
                         model.localController, _ffi, _mouseFocusScope))),
+                VerticalDivider(
+                  width: 1,
+                  thickness: 1,
+                  color: Theme.of(context).dividerColor.withOpacity(0.55),
+                ),
+              ],
               Flexible(
                   flex: 3,
                   child: dropArea(FileManagerView(
                       model.remoteController, _ffi, _mouseFocusScope))),
+              VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: Theme.of(context).dividerColor.withOpacity(0.55),
+              ),
               Flexible(flex: 2, child: statusList())
             ],
           ),
@@ -188,25 +199,24 @@ class _FileManagerPageState extends State<FileManagerPage>
   }
 
   Widget dropArea(FileManagerView fileView) {
-    return DropTarget(
-        onDragDone: (detail) =>
-            handleDragDone(detail, fileView.controller.isLocal),
-        onDragEntered: (enter) {
-          _dropMaskVisible.value = true;
-        },
-        onDragExited: (exit) {
-          _dropMaskVisible.value = false;
-        },
-        child: fileView);
+    final isLocal = fileView.controller.isLocal;
+    return _FileDropPane(
+      hintText: isLocal ? '释放以添加至本机目录' : '释放以上传至远端目录',
+      icon: isLocal ? Icons.download_rounded : Icons.upload_rounded,
+      onDragDone: (detail) => handleDragDone(detail, isLocal),
+      child: fileView,
+    );
   }
 
   Widget generateCard(Widget child) {
+    final p = ApplePalette.of(context);
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.all(
-          Radius.circular(15.0),
+        color: p.card,
+        borderRadius: const BorderRadius.all(
+          Radius.circular(AppleRadius.md),
         ),
+        border: Border.all(color: p.hairline, width: 0.8),
       ),
       child: child,
     );
@@ -408,19 +418,18 @@ class _FileManagerPageState extends State<FileManagerPage>
 
   void handleDragDone(DropDoneDetails details, bool isLocal) {
     if (isLocal) {
-      // ignore local
+      // ignore local pane drop
       return;
     }
-    final items = SelectedItems(isLocal: false);
-    for (var file in details.files) {
-      final f = File(file.path);
-      items.add(Entry()
-        ..path = file.path
-        ..name = file.name
-        ..size = FileSystemEntity.isDirectorySync(f.path) ? 0 : f.lengthSync());
+    final entries =
+        buildLocalEntriesFromPaths(details.files.map((f) => f.path));
+    if (entries.isEmpty) return;
+    final items = SelectedItems(isLocal: true);
+    for (final entry in entries) {
+      items.add(entry);
     }
-    final otherSideData = model.localController.directoryData();
-    model.remoteController.sendFiles(items, otherSideData);
+    final remoteDirData = model.remoteController.directoryData();
+    model.localController.sendFiles(items, remoteDirData);
   }
 }
 
@@ -753,6 +762,82 @@ class _FileManagerViewState extends State<FileManagerView> {
               ),
             ],
           ),
+          Obx(() {
+            final home = controller.options.value.home;
+            final isWin = controller.options.value.isWindows;
+            final curPath = controller.directory.value.path;
+            final shortcuts =
+                resolveCommonQuickFolders(home, isWindows: isWin);
+            if (shortcuts.isEmpty) return const SizedBox.shrink();
+            final p = ApplePalette.of(context);
+            return Padding(
+              padding: const EdgeInsets.only(top: 6, bottom: 2),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (var i = 0; i < shortcuts.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 5),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(AppleRadius.pill),
+                        onTap: () {
+                          selectedItems.clear();
+                          controller.openDirectory(shortcuts[i].path);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 3.5),
+                          decoration: BoxDecoration(
+                            color: curPath.toLowerCase() ==
+                                    shortcuts[i].path.toLowerCase()
+                                ? p.accentSoft
+                                : p.controlFill,
+                            borderRadius:
+                                BorderRadius.circular(AppleRadius.pill),
+                            border: Border.all(
+                              color: curPath.toLowerCase() ==
+                                      shortcuts[i].path.toLowerCase()
+                                  ? p.accent.withOpacity(0.42)
+                                  : p.hairline,
+                              width: 0.7,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                shortcuts[i].icon,
+                                size: 12.5,
+                                color: curPath.toLowerCase() ==
+                                        shortcuts[i].path.toLowerCase()
+                                    ? p.accent
+                                    : p.inkSecondary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                shortcuts[i].label,
+                                style: AppleText.caption(p, size: 11.5)
+                                    .copyWith(
+                                  color: curPath.toLowerCase() ==
+                                          shortcuts[i].path.toLowerCase()
+                                      ? p.accent
+                                      : p.inkSecondary,
+                                  fontWeight: curPath.toLowerCase() ==
+                                          shortcuts[i].path.toLowerCase()
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          }),
           Row(
             textDirection: isLocal ? TextDirection.ltr : TextDirection.rtl,
             children: [
@@ -1902,4 +1987,96 @@ Widget buildWindowsThisPC(BuildContext context, [TextStyle? textStyle]) {
     SizedBox(width: 10),
     Text(translate('This PC'), style: textStyle)
   ]);
+}
+
+/// Per-pane drag-and-drop overlay for file transfer windows (completes
+/// upstream's unimplemented `_dropMaskVisible` placeholder).
+class _FileDropPane extends StatefulWidget {
+  const _FileDropPane({
+    required this.hintText,
+    required this.icon,
+    required this.onDragDone,
+    required this.child,
+  });
+
+  final String hintText;
+  final IconData icon;
+  final void Function(DropDoneDetails detail) onDragDone;
+  final Widget child;
+
+  @override
+  State<_FileDropPane> createState() => _FileDropPaneState();
+}
+
+class _FileDropPaneState extends State<_FileDropPane> {
+  bool _dragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = ApplePalette.of(context);
+    return DropTarget(
+      onDragDone: (detail) {
+        if (_dragging) setState(() => _dragging = false);
+        widget.onDragDone(detail);
+      },
+      onDragEntered: (_) {
+        if (!_dragging) setState(() => _dragging = true);
+      },
+      onDragExited: (_) {
+        if (_dragging) setState(() => _dragging = false);
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.child,
+          if (_dragging)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Container(
+                  margin: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: p.accent.withOpacity(p.isDark ? 0.16 : 0.09),
+                    borderRadius: BorderRadius.circular(AppleRadius.md),
+                    border: Border.all(
+                      color: p.accent.withOpacity(0.72),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: p.card.withOpacity(0.94),
+                        borderRadius: BorderRadius.circular(AppleRadius.pill),
+                        border: Border.all(color: p.accent.withOpacity(0.38)),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.16),
+                            blurRadius: 14,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(widget.icon, size: 16, color: p.accent),
+                          const SizedBox(width: 7),
+                          Text(
+                            widget.hintText,
+                            style: AppleText.body(p,
+                                size: 13, weight: FontWeight.w500),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }

@@ -13,7 +13,10 @@ import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/linkdesk/apple_theme.dart';
+import 'package:flutter_hbb/linkdesk/session_popover_host.dart';
 import 'package:flutter_hbb/mcp/mcp_manager.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -64,6 +67,8 @@ enum SettingsTabKey {
 
 class DesktopSettingPage extends StatefulWidget {
   final SettingsTabKey initialTabkey;
+  final bool embedded;
+  static void Function(SettingsTabKey page)? embeddedSettingsOpener;
   static final List<SettingsTabKey> tabKeys = [
     if (bind.mainGetBuildinOption(key: kOptionHideGeneralSetting) != 'Y')
       SettingsTabKey.general,
@@ -84,7 +89,11 @@ class DesktopSettingPage extends StatefulWidget {
     SettingsTabKey.about,
   ];
 
-  DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
+  DesktopSettingPage({
+    Key? key,
+    required this.initialTabkey,
+    this.embedded = false,
+  }) : super(key: key);
 
   @override
   State<DesktopSettingPage> createState() =>
@@ -94,6 +103,21 @@ class DesktopSettingPage extends StatefulWidget {
     try {
       int index = tabKeys.indexOf(page);
       if (index == -1) {
+        return;
+      }
+      if (embeddedSettingsOpener != null) {
+        embeddedSettingsOpener!(page);
+        if (Get.isRegistered<PageController>(tag: _kSettingPageControllerTag) &&
+            Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+          final controller =
+              Get.find<PageController>(tag: _kSettingPageControllerTag);
+          final selected =
+              Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
+          selected.value = page;
+          if (controller.hasClients) {
+            controller.jumpToPage(index);
+          }
+        }
         return;
       }
       if (Get.isRegistered<PageController>(tag: _kSettingPageControllerTag) &&
@@ -135,8 +159,14 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
       initialIndex = 0;
     }
     selectedTab = DesktopSettingPage.tabKeys[initialIndex].obs;
+    if (Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+      Get.delete<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag, force: true);
+    }
     Get.put<Rx<SettingsTabKey>>(selectedTab, tag: _kSettingPageTabKeyTag);
     controller = PageController(initialPage: initialIndex);
+    if (Get.isRegistered<PageController>(tag: _kSettingPageControllerTag)) {
+      Get.delete<PageController>(tag: _kSettingPageControllerTag, force: true);
+    }
     Get.put<PageController>(controller, tag: _kSettingPageControllerTag);
     controller.addListener(() {
       if (controller.page != null) {
@@ -275,14 +305,90 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   }
 
   @override
+  void didUpdateWidget(covariant DesktopSettingPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTabkey != widget.initialTabkey) {
+      final idx = DesktopSettingPage.tabKeys.indexOf(widget.initialTabkey);
+      if (idx != -1) {
+        selectedTab.value = widget.initialTabkey;
+        if (controller.hasClients) {
+          controller.jumpToPage(idx);
+        }
+      }
+    }
+  }
+
+  Widget _buildEmbeddedCategoryHeader(BuildContext context, ApplePalette p) {
+    final tabs = _settingTabs();
+    return Container(
+      padding: const EdgeInsets.fromLTRB(32, 8, 32, 12),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: p.hairline, width: 1)),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Obx(() {
+          final cur = selectedTab.value;
+          return Row(
+            children: [
+              for (var i = 0; i < tabs.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                _EmbeddedSettingTabChip(
+                  icon: cur == tabs[i].key
+                      ? tabs[i].selected
+                      : tabs[i].unselected,
+                  label: translate(tabs[i].label),
+                  selected: cur == tabs[i].key,
+                  onTap: () {
+                    selectedTab.value = tabs[i].key;
+                    if (controller.hasClients) {
+                      controller.jumpToPage(i);
+                    }
+                  },
+                ),
+              ],
+            ],
+          );
+        }),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     super.build(context);
+    final p = ApplePalette.of(context);
+    if (widget.embedded) {
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        body: _buildBlock(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildEmbeddedCategoryHeader(context, p),
+                  Expanded(
+                    child: PageView(
+                      controller: controller,
+                      physics: const NeverScrollableScrollPhysics(),
+                      children: _children(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
+      backgroundColor: p.canvas,
       body: _buildBlock(
         children: <Widget>[
-          SizedBox(
-            width: _kTabWidth,
+          Container(
+            width: 224,
+            color: p.sidebar,
             child: Column(
               children: [
                 _header(context),
@@ -290,10 +396,10 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
               ],
             ),
           ),
-          const VerticalDivider(width: 1),
+          Container(width: 1, color: p.hairline),
           Expanded(
             child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
+              color: p.canvas,
               child: PageView(
                 controller: controller,
                 physics: NeverScrollableScrollPhysics(),
@@ -307,14 +413,11 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   }
 
   Widget _header(BuildContext context) {
+    final p = ApplePalette.of(context);
     final settingsText = Text(
       translate('Settings'),
       textAlign: TextAlign.left,
-      style: const TextStyle(
-        color: _accentColor,
-        fontSize: _kTitleFontSize,
-        fontWeight: FontWeight.w400,
-      ),
+      style: AppleText.title(p, size: 22),
     );
     return Row(
       children: [
@@ -325,21 +428,12 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
                 Navigator.pop(context);
               }
             },
-            icon: Icon(Icons.arrow_back),
+            icon: Icon(Icons.arrow_back, color: p.ink),
           ).marginOnly(left: 5),
-        if (isWeb)
-          SizedBox(
-            height: 62,
-            child: Align(
-              alignment: Alignment.center,
-              child: settingsText,
-            ),
-          ).marginOnly(left: 20),
-        if (!isWeb)
-          SizedBox(
-            height: 62,
-            child: settingsText,
-          ).marginOnly(left: 20, top: 10),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 22, 14, 14),
+          child: settingsText,
+        ),
         const Spacer(),
       ],
     );
@@ -349,46 +443,57 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     final scrollController = ScrollController();
     return ListView(
       controller: scrollController,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       children: tabs.map((tab) => _listItem(tab: tab)).toList(),
     );
   }
 
   Widget _listItem({required _TabInfo tab}) {
     return Obx(() {
+      final p = ApplePalette.of(context);
       bool selected = tab.key == selectedTab.value;
-      return SizedBox(
-        width: _kTabWidth,
-        height: _kTabHeight,
-        child: InkWell(
-          onTap: () {
-            if (selectedTab.value != tab.key) {
-              int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
-              if (index == -1) {
-                return;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 3),
+        child: Material(
+          color: selected ? p.accentSoft : Colors.transparent,
+          borderRadius: BorderRadius.circular(AppleRadius.sm),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(AppleRadius.sm),
+            onTap: () {
+              if (selectedTab.value != tab.key) {
+                int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
+                if (index == -1) {
+                  return;
+                }
+                controller.jumpToPage(index);
               }
-              controller.jumpToPage(index);
-            }
-            selectedTab.value = tab.key;
-          },
-          child: Row(children: [
-            Container(
-              width: 4,
-              height: _kTabHeight * 0.7,
-              color: selected ? _accentColor : null,
+              selectedTab.value = tab.key;
+            },
+            child: SizedBox(
+              height: 38,
+              child: Row(children: [
+                const SizedBox(width: 12),
+                Icon(
+                  selected ? tab.selected : tab.unselected,
+                  color: selected ? p.accent : p.inkSecondary,
+                  size: 18,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    translate(tab.label),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppleText.body(
+                      p,
+                      size: 13.5,
+                      weight: selected ? FontWeight.w600 : FontWeight.w400,
+                    ).copyWith(color: selected ? p.accent : p.ink),
+                  ),
+                ),
+              ]),
             ),
-            Icon(
-              selected ? tab.selected : tab.unselected,
-              color: selected ? _accentColor : null,
-              size: 20,
-            ).marginOnly(left: 13, right: 10),
-            Text(
-              translate(tab.label),
-              style: TextStyle(
-                  color: selected ? _accentColor : null,
-                  fontWeight: FontWeight.w400,
-                  fontSize: _kContentFontSize),
-            ),
-          ]),
+          ),
         ),
       );
     });
@@ -479,26 +584,71 @@ class _GeneralState extends State<_General> {
     final current = MyTheme.getThemeModePreference().toShortString();
     onChanged(String value) async {
       await MyTheme.changeDarkMode(MyTheme.themeModeFromString(value));
-      setState(() {});
+      if (mounted) setState(() {});
     }
 
     final isOptFixed = isOptionFixed(kCommConfKeyTheme);
+    final p = ApplePalette.of(context);
     return _Card(title: 'Theme', children: [
-      _Radio<String>(context,
-          value: 'light',
-          groupValue: current,
-          label: 'Light',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio<String>(context,
-          value: 'dark',
-          groupValue: current,
-          label: 'Dark',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio<String>(context,
-          value: 'system',
-          groupValue: current,
-          label: 'Follow System',
-          onChanged: isOptFixed ? null : onChanged),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(14, 6, 4, 4),
+        child: Row(
+          children: [
+            Text('外观模式', style: AppleText.body(p, size: 13.5)),
+            const Spacer(),
+            IgnorePointer(
+              ignoring: isOptFixed,
+              child: Opacity(
+                opacity: isOptFixed ? 0.5 : 1.0,
+                child: AppleSegmentedControl<String>(
+                  selected: current,
+                  onChanged: (v) => unawaited(onChanged(v)),
+                  items: [
+                    (value: 'light', label: translate('Light')),
+                    (value: 'dark', label: translate('Dark')),
+                    (value: 'system', label: translate('Follow System')),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      Divider(height: 16, color: p.hairline),
+      Obx(() => Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 4, 2),
+            child: Row(
+              children: [
+                Text('断开远控前二次确认', style: AppleText.body(p, size: 13.5)),
+                const Spacer(),
+                Transform.scale(
+                  scale: 0.80,
+                  child: CupertinoSwitch(
+                    value: LinkDeskToolbarPrefs.confirmDisconnect.value,
+                    activeColor: p.accent,
+                    onChanged: LinkDeskToolbarPrefs.setConfirmDisconnect,
+                  ),
+                ),
+              ],
+            ),
+          )),
+      Obx(() => Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 4, 4),
+            child: Row(
+              children: [
+                Text('悬浮条悬停边缘自动展开', style: AppleText.body(p, size: 13.5)),
+                const Spacer(),
+                Transform.scale(
+                  scale: 0.80,
+                  child: CupertinoSwitch(
+                    value: LinkDeskToolbarPrefs.hoverExpand.value,
+                    activeColor: p.accent,
+                    onChanged: LinkDeskToolbarPrefs.setHoverExpand,
+                  ),
+                ),
+              ],
+            ),
+          )),
     ]);
   }
 
@@ -2075,6 +2225,7 @@ class _DisplayState extends State<_Display> {
       if (isDesktop) trackpadSpeed(context),
       if (shouldShowKeyboardModeSetting()) keyboardMode(),
       if (!isWeb) privacyModeImpl(context),
+      if (!isWeb && (isWindows || isMacOS)) privacyModeCustomImage(context),
       other(context),
     ]).marginOnly(bottom: _kListViewBottomMargin);
   }
@@ -2315,6 +2466,202 @@ class _DisplayState extends State<_Display> {
             label: d[1] as String,
             onChanged: onChanged);
       }).toList(),
+    );
+  }
+
+  Widget privacyModeCustomImage(BuildContext context) {
+    final imagePath =
+        bind.mainGetOptionSync(key: kOptionPrivacyModeCustomImage).trim();
+    final fitMode =
+        bind.mainGetOptionSync(key: kOptionPrivacyModeImageFit).trim();
+    final effectiveFit = fitMode == kPrivacyModeImageFitContain
+        ? kPrivacyModeImageFitContain
+        : kPrivacyModeImageFitCover;
+    final autoOnConnect =
+        bind.mainGetOptionSync(key: kOptionAutoPrivacyModeOnConnect) == 'Y';
+    final muteAudioOnPrivacy =
+        bind.mainGetOptionSync(key: kOptionPrivacyModeMuteAudio) != 'N';
+    final hasValidFile = imagePath.isNotEmpty && File(imagePath).existsSync();
+
+    Future<void> pickImage() async {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        allowMultiple: false,
+      );
+      final selected = result?.files.single.path;
+      if (selected != null && selected.isNotEmpty) {
+        await bind.mainSetOption(
+          key: kOptionPrivacyModeCustomImage,
+          value: selected,
+        );
+        if (mounted) setState(() {});
+      }
+    }
+
+    Future<void> clearImage() async {
+      await bind.mainSetOption(
+        key: kOptionPrivacyModeCustomImage,
+        value: '',
+      );
+      if (mounted) setState(() {});
+    }
+
+    Future<void> setFitMode(String value) async {
+      await bind.mainSetOption(
+        key: kOptionPrivacyModeImageFit,
+        value: value,
+      );
+      if (mounted) setState(() {});
+    }
+
+    Future<void> toggleAutoPrivacy(bool enabled) async {
+      await bind.mainSetOption(
+        key: kOptionAutoPrivacyModeOnConnect,
+        value: enabled ? 'Y' : '',
+      );
+      if (mounted) setState(() {});
+    }
+
+    Future<void> toggleMuteAudioOnPrivacy(bool enabled) async {
+      await bind.mainSetOption(
+        key: kOptionPrivacyModeMuteAudio,
+        value: enabled ? '' : 'N',
+      );
+      if (mounted) setState(() {});
+    }
+
+    return _Card(
+      title: '隐私屏保（被控端自定义显示）',
+      children: [
+        GestureDetector(
+          onTap: () => toggleAutoPrivacy(!autoOnConnect),
+          child: Row(
+            children: [
+              Checkbox(
+                value: autoOnConnect,
+                onChanged: (v) => toggleAutoPrivacy(v ?? false),
+              ).marginOnly(right: 5),
+              const Expanded(
+                child: Text('被控连接时自动开启隐私屏保（本机按 Ctrl+P 可随时解除）'),
+              ),
+            ],
+          ),
+        ),
+        GestureDetector(
+          onTap: () => toggleMuteAudioOnPrivacy(!muteAudioOnPrivacy),
+          child: Row(
+            children: [
+              Checkbox(
+                value: muteAudioOnPrivacy,
+                onChanged: (v) => toggleMuteAudioOnPrivacy(v ?? false),
+              ).marginOnly(right: 5),
+              const Expanded(
+                child: Text('隐私模式自动静音被控端扬声器（退出或断开自动恢复）'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Container(
+              width: 144,
+              height: 84,
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: Colors.black,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: Theme.of(context).dividerColor,
+                ),
+              ),
+              child: hasValidFile
+                  ? Image.file(
+                      File(imagePath),
+                      fit: effectiveFit == kPrivacyModeImageFitContain
+                          ? BoxFit.contain
+                          : BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const Center(
+                        child: Text(
+                          '图片加载失败',
+                          style: TextStyle(color: Colors.white70, fontSize: 11),
+                        ),
+                      ),
+                    )
+                  : const Center(
+                      child: Text(
+                        '默认纯黑屏',
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                    ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    imagePath.isEmpty
+                        ? '未设置自定义图片，开启隐私模式时将显示默认黑屏'
+                        : imagePath,
+                    style: Theme.of(context).textTheme.bodySmall,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      ElevatedButton(
+                        onPressed: pickImage,
+                        child: const Text('选择图片'),
+                      ),
+                      if (imagePath.isNotEmpty)
+                        OutlinedButton(
+                          onPressed: clearImage,
+                          child: const Text('恢复纯黑'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        if (imagePath.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Text('显示方式：'),
+              Radio<String>(
+                value: kPrivacyModeImageFitCover,
+                groupValue: effectiveFit,
+                onChanged: (v) {
+                  if (v != null) setFitMode(v);
+                },
+              ),
+              GestureDetector(
+                onTap: () => setFitMode(kPrivacyModeImageFitCover),
+                child: const Text('铺满屏幕'),
+              ),
+              const SizedBox(width: 12),
+              Radio<String>(
+                value: kPrivacyModeImageFitContain,
+                groupValue: effectiveFit,
+                onChanged: (v) {
+                  if (v != null) setFitMode(v);
+                },
+              ),
+              GestureDetector(
+                onTap: () => setFitMode(kPrivacyModeImageFitContain),
+                child: const Text('居中适应'),
+              ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 
@@ -2676,70 +3023,77 @@ class _AboutState extends State<_About> {
       return SingleChildScrollView(
         controller: scrollController,
         child: _Card(title: translate('About RustDesk'), children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(
-                height: 8.0,
-              ),
-              SelectionArea(
-                  child: Text('${translate('Version')}: $version')
-                      .marginSymmetric(vertical: 4.0)),
-              SelectionArea(
-                  child: Text('${translate('Build Date')}: $buildDate')
-                      .marginSymmetric(vertical: 4.0)),
-              if (!isWeb)
-                SelectionArea(
-                    child: Text('${translate('Fingerprint')}: $fingerprint')
-                        .marginSymmetric(vertical: 4.0)),
-              SelectionArea(
-                  child: Text('${translate('ID')}: $myId')
-                      .marginSymmetric(vertical: 4.0)),
-              InkWell(
-                  onTap: () {
-                    launchUrlString('https://rustdesk.com/privacy.html');
-                  },
-                  child: Text(
-                    translate('Privacy Statement'),
-                    style: linkStyle,
-                  ).marginSymmetric(vertical: 4.0)),
-              InkWell(
-                  onTap: () {
-                    launchUrlString('https://rustdesk.com');
-                  },
-                  child: Text(
-                    translate('Website'),
-                    style: linkStyle,
-                  ).marginSymmetric(vertical: 4.0)),
-              Container(
-                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
-                padding:
-                    const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
-                child: SelectionArea(
-                    child: Row(
+          Builder(builder: (ctx) {
+            final p = ApplePalette.of(ctx);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 6.0),
+                Row(
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Copyright © ${DateTime.now().toString().substring(0, 4)} Purslane Tech Pte. Ltd.\n$license',
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                          Text(
-                            translate('Slogan_tip'),
-                            style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white),
-                          )
-                        ],
-                      ),
+                    const AppleBrandMark(size: 32),
+                    const SizedBox(width: 12),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('RustDesk',
+                            style: AppleText.body(p,
+                                size: 16, weight: FontWeight.w600)),
+                        Text('温润极简跨平台远程桌面 · 基于 RustDesk 原生内核',
+                            style: AppleText.caption(p, size: 12)),
+                      ],
                     ),
                   ],
-                )),
-              ).marginSymmetric(vertical: 4.0)
-            ],
-          ).marginOnly(left: _kContentHMargin)
+                ),
+                const SizedBox(height: 12.0),
+                SelectionArea(
+                    child: Text('${translate('Version')}: $version',
+                            style: AppleText.mono(p, size: 12.5))
+                        .marginSymmetric(vertical: 3.0)),
+                SelectionArea(
+                    child: Text('${translate('Build Date')}: $buildDate',
+                            style: AppleText.mono(p, size: 12.5))
+                        .marginSymmetric(vertical: 3.0)),
+                if (!isWeb)
+                  SelectionArea(
+                      child: Text('${translate('Fingerprint')}: $fingerprint',
+                              style: AppleText.mono(p, size: 12.5))
+                          .marginSymmetric(vertical: 3.0)),
+                SelectionArea(
+                    child: Text('${translate('ID')}: $myId',
+                            style: AppleText.mono(p, size: 12.5))
+                        .marginSymmetric(vertical: 3.0)),
+                const SizedBox(height: 10.0),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: p.controlFill,
+                    borderRadius: BorderRadius.circular(AppleRadius.sm),
+                    border: Border.all(color: p.hairline),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Core engine powered by RustDesk ($license)',
+                          style: AppleText.caption(p, size: 11.5),
+                        ),
+                      ),
+                      InkWell(
+                        onTap: () => launchUrlString('https://rustdesk.com'),
+                        child: Text(
+                          'RustDesk',
+                          style: AppleText.caption(p, size: 11.5)
+                              .copyWith(color: p.accent),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ).marginOnly(left: _kContentHMargin, bottom: 4);
+          })
         ]),
       );
     });
@@ -2755,36 +3109,126 @@ Widget _Card(
     {required String title,
     required List<Widget> children,
     List<Widget>? title_suffix}) {
-  return Row(
-    children: [
-      Flexible(
-        child: SizedBox(
-          width: _kCardFixedWidth,
-          child: Card(
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
+  return Builder(builder: (context) {
+    final p = ApplePalette.of(context);
+    return Row(
+      children: [
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 700),
+            child: Container(
+              margin: const EdgeInsets.only(left: 28, right: 28, top: 10),
+              padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
+              decoration: BoxDecoration(
+                color: p.card,
+                borderRadius: BorderRadius.circular(AppleRadius.md),
+                border: Border.all(color: p.hairline, width: 1),
+                boxShadow: p.isDark
+                    ? null
+                    : [
+                        BoxShadow(
+                          color: p.shadow,
+                          blurRadius: 6,
+                          offset: const Offset(0, 1.5),
+                        ),
+                      ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
                         child: Text(
-                      translate(title),
-                      textAlign: TextAlign.start,
-                      style: const TextStyle(
-                        fontSize: _kTitleFontSize,
+                          translate(title),
+                          textAlign: TextAlign.start,
+                          style: AppleText.body(p,
+                              size: 14, weight: FontWeight.w600),
+                        ),
                       ),
-                    )),
-                    ...?title_suffix
-                  ],
-                ).marginOnly(left: _kContentHMargin, top: 10, bottom: 10),
-                ...children
-                    .map((e) => e.marginOnly(top: 4, right: _kContentHMargin)),
-              ],
-            ).marginOnly(bottom: 10),
-          ).marginOnly(left: _kCardLeftMargin, top: 15),
+                      ...?title_suffix,
+                    ],
+                  ).marginOnly(
+                      left: _kContentHMargin,
+                      right: _kContentHMargin,
+                      top: 8,
+                      bottom: 6),
+                  Divider(height: 1, color: p.hairline, indent: 14, endIndent: 14),
+                  const SizedBox(height: 2),
+                  ...children
+                      .map((e) => e.marginOnly(top: 2, right: _kContentHMargin)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  });
+}
+
+class _EmbeddedSettingTabChip extends StatefulWidget {
+  const _EmbeddedSettingTabChip({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_EmbeddedSettingTabChip> createState() =>
+      _EmbeddedSettingTabChipState();
+}
+
+class _EmbeddedSettingTabChipState extends State<_EmbeddedSettingTabChip> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = ApplePalette.of(context);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          decoration: BoxDecoration(
+            color: widget.selected
+                ? p.accentSoft
+                : (_hovered ? p.controlFill : Colors.transparent),
+            borderRadius: BorderRadius.circular(AppleRadius.sm),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                widget.icon,
+                size: 14.5,
+                color: widget.selected ? p.accent : p.inkSecondary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                widget.label,
+                style: AppleText.body(
+                  p,
+                  size: 12.5,
+                  weight: widget.selected ? FontWeight.w600 : FontWeight.w400,
+                ).copyWith(color: widget.selected ? p.accent : p.ink),
+              ),
+            ],
+          ),
         ),
       ),
-    ],
-  );
+    );
+  }
 }
 
 // ignore: non_constant_identifier_names

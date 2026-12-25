@@ -1,15 +1,39 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <CoreAudio/CoreAudio.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
+#import <IOSurface/IOSurface.h>
+#if __has_include(<ScreenCaptureKit/ScreenCaptureKit.h>)
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#define RUSTDESK_HAS_SCREENCAPTUREKIT 1
+#endif
 #include <Security/Authorization.h>
 #include <Security/AuthorizationTags.h>
 
 #include <CoreGraphics/CoreGraphics.h>
+#include <atomic>
+#include <memory>
 #include <vector>
 #include <map>
 #include <set>
 #include <mutex>
 #include <string>
+
+static NSString * const kRustDeskLocalOnlyOverlayTitle = @"RustDeskLocalOnlyOverlay";
+static CFStringRef const kRustDeskLocalOverlayChangedNotification =
+    CFSTR("com.carriez.rustdesk.localOverlayChanged");
+
+static void PostLocalOverlayChangedNotification() {
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDistributedCenter(),
+        kRustDeskLocalOverlayChangedNotification,
+        NULL,
+        NULL,
+        true
+    );
+}
 
 extern "C" bool CanUseNewApiForScreenCaptureCheck() {
     #ifdef NO_InputMonitoringAuthStatus
@@ -420,9 +444,225 @@ static bool ApplyBlackoutToDisplay(CGDirectDisplayID display) {
     return false;
 }
 
+struct SavedAudioMute {
+    AudioDeviceID deviceId;
+    AudioObjectPropertyElement element;
+    UInt32 wasMuted;
+};
+
+static std::mutex g_privacyAudioMutex;
+static std::vector<SavedAudioMute> g_privacySavedMutes;
+
+extern "C" bool MacPrivacyMuteOutput() {
+    std::lock_guard<std::mutex> lock(g_privacyAudioMutex);
+    if (!g_privacySavedMutes.empty()) {
+        return true;
+    }
+    AudioObjectPropertyAddress devicesAddr = {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    UInt32 dataSize = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devicesAddr, 0, NULL, &dataSize) != noErr ||
+        dataSize == 0) {
+        return false;
+    }
+    UInt32 deviceCount = dataSize / sizeof(AudioDeviceID);
+    std::vector<AudioDeviceID> devices(deviceCount);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devicesAddr, 0, NULL, &dataSize, devices.data()) != noErr) {
+        return false;
+    }
+    for (AudioDeviceID dev : devices) {
+        AudioObjectPropertyAddress streamsAddr = {
+            kAudioDevicePropertyStreams,
+            kAudioDevicePropertyScopeOutput,
+            kAudioObjectPropertyElementMain
+        };
+        UInt32 streamSize = 0;
+        if (AudioObjectGetPropertyDataSize(dev, &streamsAddr, 0, NULL, &streamSize) != noErr || streamSize == 0) {
+            continue;
+        }
+        const AudioObjectPropertyElement candidates[3] = {
+            kAudioObjectPropertyElementMain, 1, 2
+        };
+        bool mutedMaster = false;
+        for (int idx = 0; idx < 3; idx++) {
+            if (idx > 0 && mutedMaster) {
+                break;
+            }
+            AudioObjectPropertyAddress muteAddr = {
+                kAudioDevicePropertyMute,
+                kAudioDevicePropertyScopeOutput,
+                candidates[idx]
+            };
+            if (!AudioObjectHasProperty(dev, &muteAddr)) {
+                continue;
+            }
+            Boolean settable = false;
+            if (AudioObjectIsPropertySettable(dev, &muteAddr, &settable) != noErr || !settable) {
+                continue;
+            }
+            UInt32 wasMuted = 0;
+            UInt32 sz = sizeof(wasMuted);
+            if (AudioObjectGetPropertyData(dev, &muteAddr, 0, NULL, &sz, &wasMuted) != noErr) {
+                continue;
+            }
+            g_privacySavedMutes.push_back({dev, candidates[idx], wasMuted});
+            if (wasMuted == 0) {
+                UInt32 muteVal = 1;
+                AudioObjectSetPropertyData(dev, &muteAddr, 0, NULL, sizeof(muteVal), &muteVal);
+            }
+            if (idx == 0) {
+                mutedMaster = true;
+            }
+        }
+    }
+    return true;
+}
+
+extern "C" void MacPrivacyRestoreOutput() {
+    std::lock_guard<std::mutex> lock(g_privacyAudioMutex);
+    for (const auto &entry : g_privacySavedMutes) {
+        if (entry.wasMuted == 0) {
+            AudioObjectPropertyAddress muteAddr = {
+                kAudioDevicePropertyMute,
+                kAudioDevicePropertyScopeOutput,
+                entry.element
+            };
+            UInt32 unmuteVal = 0;
+            AudioObjectSetPropertyData(entry.deviceId, &muteAddr, 0, NULL, sizeof(unmuteVal), &unmuteVal);
+        }
+    }
+    g_privacySavedMutes.clear();
+}
+
 // Forward declaration - defined later in the file
 // Must be called while holding g_privacyModeMutex
 static bool TurnOffPrivacyModeInternal();
+
+static bool g_privacyUsingImageOverlay = false;
+static bool g_privacyCustomFitCover = true;
+static NSImage *g_privacyCustomImage = nil;
+static NSMutableArray<NSWindow *> *g_privacyImageWindows = nil;
+
+@interface RustDeskPrivacyImageView : NSView
+@property (nonatomic, retain) NSImage *overlayImage;
+@property (nonatomic, assign) BOOL fitCover;
+@end
+
+@implementation RustDeskPrivacyImageView
+- (void)dealloc {
+    [_overlayImage release];
+    [super dealloc];
+}
+
+- (BOOL)isOpaque {
+    return YES;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    [[NSColor blackColor] setFill];
+    NSRectFill(self.bounds);
+    if (!self.overlayImage) {
+        return;
+    }
+    NSSize imgSize = self.overlayImage.size;
+    NSSize viewSize = self.bounds.size;
+    if (imgSize.width <= 0 || imgSize.height <= 0 || viewSize.width <= 0 || viewSize.height <= 0) {
+        return;
+    }
+    CGFloat scaleX = viewSize.width / imgSize.width;
+    CGFloat scaleY = viewSize.height / imgSize.height;
+    CGFloat scale = self.fitCover ? fmax(scaleX, scaleY) : fmin(scaleX, scaleY);
+    CGFloat drawW = imgSize.width * scale;
+    CGFloat drawH = imgSize.height * scale;
+    NSRect dstRect = NSMakeRect(
+        (viewSize.width - drawW) * 0.5,
+        (viewSize.height - drawH) * 0.5,
+        drawW,
+        drawH
+    );
+    [self.overlayImage drawInRect:dstRect
+                         fromRect:NSZeroRect
+                        operation:NSCompositingOperationSourceOver
+                         fraction:1.0];
+}
+@end
+
+static void ClosePrivacyImageWindowsOnMainThread() {
+    void (^block)(void) = ^{
+        if (g_privacyImageWindows) {
+            for (NSWindow *win in g_privacyImageWindows) {
+                [win orderOut:nil];
+                [win close];
+            }
+            [g_privacyImageWindows removeAllObjects];
+        }
+        PostLocalOverlayChangedNotification();
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+}
+
+static bool ShowPrivacyImageWindowsOnMainThread(NSImage *image, bool fitCover) {
+    __block bool ok = false;
+    void (^block)(void) = ^{
+        if (!g_privacyImageWindows) {
+            g_privacyImageWindows = [[NSMutableArray alloc] init];
+        }
+        for (NSWindow *win in g_privacyImageWindows) {
+            [win orderOut:nil];
+            [win close];
+        }
+        [g_privacyImageWindows removeAllObjects];
+
+        NSArray<NSScreen *> *screens = [NSScreen screens];
+        if (!screens || screens.count == 0) {
+            return;
+        }
+        for (NSScreen *screen in screens) {
+            NSRect frame = screen.frame;
+            NSWindow *win = [[NSWindow alloc] initWithContentRect:frame
+                                                        styleMask:NSWindowStyleMaskBorderless
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:NO];
+            [win setReleasedWhenClosed:NO];
+            [win setTitle:kRustDeskLocalOnlyOverlayTitle];
+            [win setLevel:(NSWindowLevel)CGShieldingWindowLevel()];
+            [win setOpaque:YES];
+            [win setBackgroundColor:[NSColor blackColor]];
+            [win setHasShadow:NO];
+            [win setIgnoresMouseEvents:YES];
+            [win setSharingType:NSWindowSharingNone];
+            [win setCollectionBehavior:(NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                        NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                        NSWindowCollectionBehaviorStationary)];
+            RustDeskPrivacyImageView *view =
+                [[RustDeskPrivacyImageView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+            view.overlayImage = image;
+            view.fitCover = fitCover ? YES : NO;
+            [win setContentView:view];
+            [view release];
+            [win setFrame:frame display:YES];
+            [win orderFrontRegardless];
+            [g_privacyImageWindows addObject:win];
+            [win release];
+        }
+        ok = (g_privacyImageWindows.count > 0);
+        PostLocalOverlayChangedNotification();
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+    return ok;
+}
 
 // Helper function to schedule asynchronous shutdown of privacy mode.
 // This is called from DisplayReconfigurationCallback when an error occurs,
@@ -582,6 +822,16 @@ static void DisplayReconfigurationCallback(CGDirectDisplayID display, CGDisplayC
     if (!g_privacyModeActive) {
         return;
     }
+
+    if (g_privacyUsingImageOverlay) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            std::lock_guard<std::mutex> innerLock(g_privacyModeMutex);
+            if (g_privacyModeActive && g_privacyUsingImageOverlay && g_privacyCustomImage) {
+                ShowPrivacyImageWindowsOnMainThread(g_privacyCustomImage, g_privacyCustomFitCover);
+            }
+        });
+        return;
+    }
     
     if (flags & kCGDisplayAddFlag) {
         // A display was added - apply blackout to it
@@ -672,6 +922,22 @@ CGEventRef MyEventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
     int64_t userData = CGEventGetIntegerValueField(event, kCGEventSourceUserData);
     if (userData == ENIGO_INPUT_EXTRA_VALUE) {
         return event;
+    }
+    // Local Ctrl + P exits privacy mode (matches Windows win_input.rs).
+    if (type == kCGEventKeyDown &&
+        CGEventGetIntegerValueField(event, kCGEventSourceStateID) == kCGEventSourceStateHIDSystemState) {
+        CGEventFlags flags = CGEventGetFlags(event);
+        int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+        if ((flags & kCGEventFlagMaskControl) && keycode == 35 /* kVK_ANSI_P */) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+                if (g_privacyModeActive) {
+                    NSLog(@"MacSetPrivacyMode: Local Ctrl+P pressed, exiting privacy mode");
+                    TurnOffPrivacyModeInternal();
+                }
+            });
+            return NULL;
+        }
     }
     // Block local physical HID input.
     if (CGEventGetIntegerValueField(event, kCGEventSourceStateID) == kCGEventSourceStateHIDSystemState) {
@@ -782,14 +1048,25 @@ static bool TurnOffPrivacyModeInternal() {
     
     // 2. Input - restore (tear down EventTap on main thread)
     TeardownEventTapOnMainThread();
+    MacPrivacyRestoreOutput();
 
-    // 3. Gamma - restore using UUID to find current DisplayID
-    bool restoreSuccess = RestoreAllGammas();
-    
-    // 4. Fallback: Always call CGDisplayRestoreColorSyncSettings as a safety net
-    // This ensures displays return to normal even if our restoration failed or
-    // if the system (ColorSync/Night Shift) modified gamma during privacy mode
-    CGDisplayRestoreColorSyncSettings();
+    bool restoreSuccess = true;
+    if (g_privacyUsingImageOverlay) {
+        ClosePrivacyImageWindowsOnMainThread();
+        if (g_privacyCustomImage) {
+            [g_privacyCustomImage release];
+            g_privacyCustomImage = nil;
+        }
+        g_privacyUsingImageOverlay = false;
+    } else {
+        // 3. Gamma - restore using UUID to find current DisplayID
+        restoreSuccess = RestoreAllGammas();
+
+        // 4. Fallback: Always call CGDisplayRestoreColorSyncSettings as a safety net
+        // This ensures displays return to normal even if our restoration failed or
+        // if the system (ColorSync/Night Shift) modified gamma during privacy mode
+        CGDisplayRestoreColorSyncSettings();
+    }
     
     // Clean up
     g_originalGammas.clear();
@@ -801,7 +1078,7 @@ static bool TurnOffPrivacyModeInternal() {
     return restoreSuccess;
 }
 
-extern "C" bool MacSetPrivacyMode(bool on) {
+extern "C" bool MacSetPrivacyModeWithImage(bool on, const char *image_path, const char *fit_mode) {
     if (!on && ![NSThread isMainThread]) {
         {
             std::lock_guard<std::mutex> lock(g_privacyModeMutex);
@@ -814,7 +1091,7 @@ extern "C" bool MacSetPrivacyMode(bool on) {
         // queue while holding the mutex. Turn privacy mode off on the main queue instead.
         __block bool result = true;
         dispatch_sync(dispatch_get_main_queue(), ^{
-            result = MacSetPrivacyMode(false);
+            result = MacSetPrivacyModeWithImage(false, NULL, NULL);
         });
         return result;
     }
@@ -824,16 +1101,41 @@ extern "C" bool MacSetPrivacyMode(bool on) {
         if (g_privacyModeActive) {
             return true;
         }
-        
+
         // 1. Input Blocking - set up EventTap on main thread
         if (!SetupEventTapOnMainThread()) {
             return false;
         }
 
-        // 2. Register display reconfiguration callback to handle hot-plug events
+        // 2. Custom image overlay path (if configured and readable)
+        if (image_path != NULL && image_path[0] != '\0') {
+            NSString *nsPath = [NSString stringWithUTF8String:image_path];
+            NSImage *loaded = nsPath ? [[NSImage alloc] initWithContentsOfFile:nsPath] : nil;
+            if (loaded && loaded.size.width > 0 && loaded.size.height > 0) {
+                bool fitCover = !(fit_mode != NULL && strcmp(fit_mode, "contain") == 0);
+                if (ShowPrivacyImageWindowsOnMainThread(loaded, fitCover)) {
+                    if (g_privacyCustomImage) {
+                        [g_privacyCustomImage release];
+                    }
+                    g_privacyCustomImage = loaded;
+                    g_privacyCustomFitCover = fitCover;
+                    g_privacyUsingImageOverlay = true;
+                    CGDisplayRegisterReconfigurationCallback(DisplayReconfigurationCallback, NULL);
+                    g_privacyModeActive = true;
+                    return true;
+                }
+                [loaded release];
+                NSLog(@"MacSetPrivacyModeWithImage: Failed to show image overlay, falling back to gamma blackout");
+            } else {
+                [loaded release];
+                NSLog(@"MacSetPrivacyModeWithImage: Failed to load custom image %s, falling back to gamma blackout", image_path);
+            }
+        }
+
+        // 3. Register display reconfiguration callback to handle hot-plug events
         CGDisplayRegisterReconfigurationCallback(DisplayReconfigurationCallback, NULL);
 
-        // 3. Gamma Blackout
+        // 4. Gamma Blackout
         uint32_t count = 0;
         CGGetOnlineDisplayList(0, NULL, &count);
         std::vector<CGDirectDisplayID> displays(count);
@@ -924,4 +1226,582 @@ extern "C" bool MacSetPrivacyMode(bool on) {
     } else {
         return TurnOffPrivacyModeInternal();
     }
+}
+
+extern "C" bool MacSetPrivacyMode(bool on) {
+    return MacSetPrivacyModeWithImage(on, NULL, NULL);
+}
+
+// Controlled-side indicator overlay (red screen border + top status pill).
+static NSMutableArray<NSWindow *> *g_controlledIndicatorWindows = nil;
+static NSString *g_controlledIndicatorLabel = nil;
+static id g_controlledIndicatorObserver = nil;
+
+@interface RustDeskControlledIndicatorView : NSView
+@property (nonatomic, copy) NSString *labelText;
+@property (nonatomic, assign) CGFloat topInset;
+@end
+
+@implementation RustDeskControlledIndicatorView
+- (void)dealloc {
+    [_labelText release];
+    [super dealloc];
+}
+
+- (BOOL)isOpaque {
+    return NO;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    [[NSColor clearColor] setFill];
+    NSRectFill(self.bounds);
+
+    CGFloat border = 6.0;
+    NSRect bounds = self.bounds;
+    [[NSColor colorWithRed:0.90 green:0.22 blue:0.21 alpha:0.92] setFill];
+    NSRectFill(NSMakeRect(0, bounds.size.height - border, bounds.size.width, border));
+    NSRectFill(NSMakeRect(0, 0, bounds.size.width, border));
+    NSRectFill(NSMakeRect(0, border, border, fmax(0.0, bounds.size.height - 2 * border)));
+    NSRectFill(NSMakeRect(bounds.size.width - border, border, border, fmax(0.0, bounds.size.height - 2 * border)));
+
+    NSString *text = self.labelText.length > 0 ? self.labelText : @"正在被远程控制";
+    NSDictionary *attrs = @{
+        NSFontAttributeName: [NSFont boldSystemFontOfSize:13.0],
+        NSForegroundColorAttributeName: [NSColor whiteColor]
+    };
+    NSSize textSize = [text sizeWithAttributes:attrs];
+    CGFloat pillH = 30.0;
+    CGFloat pillW = fmin(bounds.size.width - 40.0, fmax(180.0, textSize.width + 44.0));
+    CGFloat pillX = (bounds.size.width - pillW) * 0.5;
+    CGFloat pillY = bounds.size.height - fmax(self.topInset, border) - pillH - 6.0;
+    NSRect pillRect = NSMakeRect(pillX, pillY, pillW, pillH);
+
+    NSBezierPath *pillPath = [NSBezierPath bezierPathWithRoundedRect:pillRect xRadius:15.0 yRadius:15.0];
+    [[NSColor colorWithRed:0.83 green:0.18 blue:0.18 alpha:0.95] setFill];
+    [pillPath fill];
+
+    // Leading white dot
+    NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(pillX + 14.0, pillY + (pillH - 8.0) * 0.5, 8.0, 8.0)];
+    [[NSColor whiteColor] setFill];
+    [dot fill];
+
+    NSRect textRect = NSMakeRect(pillX + 28.0, pillY + (pillH - textSize.height) * 0.5, pillW - 38.0, textSize.height);
+    [text drawInRect:textRect withAttributes:attrs];
+}
+@end
+
+static void RebuildControlledIndicatorOnMainThread() {
+    if (g_controlledIndicatorWindows) {
+        for (NSWindow *win in g_controlledIndicatorWindows) {
+            [win orderOut:nil];
+            [win close];
+        }
+        [g_controlledIndicatorWindows removeAllObjects];
+    }
+    if (!g_controlledIndicatorLabel || g_controlledIndicatorLabel.length == 0) {
+        PostLocalOverlayChangedNotification();
+        return;
+    }
+    if (!g_controlledIndicatorWindows) {
+        g_controlledIndicatorWindows = [[NSMutableArray alloc] init];
+    }
+    for (NSScreen *screen in [NSScreen screens]) {
+        NSRect frame = screen.frame;
+        NSRect visible = screen.visibleFrame;
+        CGFloat topInset = fmax(0.0, NSMaxY(frame) - NSMaxY(visible));
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:frame
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        [win setReleasedWhenClosed:NO];
+        [win setTitle:kRustDeskLocalOnlyOverlayTitle];
+        [win setLevel:(NSStatusWindowLevel + 1)];
+        [win setOpaque:NO];
+        [win setBackgroundColor:[NSColor clearColor]];
+        [win setHasShadow:NO];
+        [win setIgnoresMouseEvents:YES];
+        [win setSharingType:NSWindowSharingNone];
+        [win setCollectionBehavior:(NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                    NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                    NSWindowCollectionBehaviorStationary)];
+        RustDeskControlledIndicatorView *view =
+            [[RustDeskControlledIndicatorView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+        view.labelText = g_controlledIndicatorLabel;
+        view.topInset = topInset;
+        [win setContentView:view];
+        [view release];
+        [win setFrame:frame display:YES];
+        [win orderFrontRegardless];
+        [g_controlledIndicatorWindows addObject:win];
+        [win release];
+    }
+    PostLocalOverlayChangedNotification();
+}
+
+extern "C" void MacSetControlledIndicator(bool active, const char *label) {
+    NSString *copiedLabel = (active && label != NULL) ? [[NSString alloc] initWithUTF8String:label] : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_controlledIndicatorLabel) {
+            [g_controlledIndicatorLabel release];
+            g_controlledIndicatorLabel = nil;
+        }
+        if (active && copiedLabel && copiedLabel.length > 0) {
+            g_controlledIndicatorLabel = [copiedLabel retain];
+            if (!g_controlledIndicatorObserver) {
+                g_controlledIndicatorObserver = [[[NSNotificationCenter defaultCenter]
+                    addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                                object:nil
+                                 queue:[NSOperationQueue mainQueue]
+                            usingBlock:^(NSNotification *note) {
+                                (void)note;
+                                RebuildControlledIndicatorOnMainThread();
+                            }] retain];
+            }
+        } else if (g_controlledIndicatorObserver) {
+            [[NSNotificationCenter defaultCenter] removeObserver:g_controlledIndicatorObserver];
+            [g_controlledIndicatorObserver release];
+            g_controlledIndicatorObserver = nil;
+        }
+        RebuildControlledIndicatorOnMainThread();
+        [copiedLabel release];
+    });
+}
+
+// ScreenCaptureKit video capturer excluding local-only overlay windows (red border & privacy cover).
+typedef void (*MacSCFrameCallback)(void *ctx, IOSurfaceRef surface);
+
+#if defined(RUSTDESK_HAS_SCREENCAPTUREKIT)
+
+struct MacSCCapturerState {
+    uint32_t display_id = 0;
+    size_t width = 0;
+    size_t height = 0;
+    MacSCFrameCallback callback = NULL;
+    void *ctx = NULL;
+    std::mutex callback_mutex;
+    std::mutex stream_mutex;
+    std::atomic<bool> stopped{false};
+    std::atomic<bool> refresh_in_flight{false};
+    std::atomic<bool> refresh_pending{false};
+    dispatch_queue_t sample_queue = NULL;
+    dispatch_queue_t control_queue = NULL;
+    id stream = nil; // SCStream*
+    id delegate = nil; // RustDeskSCStreamOutput*
+
+    ~MacSCCapturerState() {
+        if (stream) {
+            [stream release];
+            stream = nil;
+        }
+        if (delegate) {
+            [delegate release];
+            delegate = nil;
+        }
+        if (sample_queue) {
+            dispatch_release(sample_queue);
+            sample_queue = NULL;
+        }
+        if (control_queue) {
+            dispatch_release(control_queue);
+            control_queue = NULL;
+        }
+    }
+};
+
+static std::mutex g_activeSCCapturersMutex;
+static std::map<MacSCCapturerState *, std::weak_ptr<MacSCCapturerState>> g_activeSCCapturers;
+
+API_AVAILABLE(macos(13.0))
+static SCContentFilter *BuildRustDeskSCContentFilter(SCShareableContent *content, uint32_t display_id) {
+    if (!content) {
+        return nil;
+    }
+    SCDisplay *targetDisplay = nil;
+    for (SCDisplay *d in content.displays) {
+        if (d.displayID == display_id) {
+            targetDisplay = d;
+            break;
+        }
+    }
+    if (!targetDisplay) {
+        return nil;
+    }
+
+    NSString *myBundleId = [[NSBundle mainBundle] bundleIdentifier];
+    NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
+    for (SCWindow *w in content.windows) {
+        BOOL isLocalOnlyTitle =
+            (w.title != nil && [w.title isEqualToString:kRustDeskLocalOnlyOverlayTitle]);
+        BOOL isRustDeskHighLevelFullOverlay = NO;
+        if (!isLocalOnlyTitle && w.owningApplication != nil) {
+            NSString *bid = w.owningApplication.bundleIdentifier;
+            NSString *appName = w.owningApplication.applicationName;
+            BOOL isOurApp =
+                (bid != nil && myBundleId != nil && [bid isEqualToString:myBundleId]) ||
+                (appName != nil && [appName isEqualToString:@"RustDesk"]);
+            if (isOurApp && w.windowLayer >= NSStatusWindowLevel &&
+                w.frame.size.width >= 200.0 && w.frame.size.height >= 200.0) {
+                isRustDeskHighLevelFullOverlay = YES;
+            }
+        }
+        if (isLocalOnlyTitle || isRustDeskHighLevelFullOverlay) {
+            [excluded addObject:w];
+        }
+    }
+    return [[[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:excluded] autorelease];
+}
+
+API_AVAILABLE(macos(13.0))
+@interface RustDeskSCStreamOutput : NSObject <SCStreamOutput, SCStreamDelegate> {
+@public
+    std::weak_ptr<MacSCCapturerState> _state;
+}
+@end
+
+API_AVAILABLE(macos(13.0))
+@implementation RustDeskSCStreamOutput
+- (void)stream:(SCStream *)stream
+didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
+        ofType:(SCStreamOutputType)type {
+    (void)stream;
+    if (type != SCStreamOutputTypeScreen || !sampleBuffer || !CMSampleBufferIsValid(sampleBuffer)) {
+        return;
+    }
+    std::shared_ptr<MacSCCapturerState> state = _state.lock();
+    if (!state || state->stopped.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    CFArrayRef attachmentsArray = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    if (attachmentsArray && CFArrayGetCount(attachmentsArray) > 0) {
+        CFDictionaryRef attachments = (CFDictionaryRef)CFArrayGetValueAtIndex(attachmentsArray, 0);
+        if (attachments) {
+            CFNumberRef statusNum =
+                (CFNumberRef)CFDictionaryGetValue(attachments, (CFStringRef)SCStreamFrameInfoStatus);
+            if (statusNum) {
+                NSInteger status = 0;
+                if (CFNumberGetValue(statusNum, kCFNumberNSIntegerType, &status) &&
+                    status != SCFrameStatusComplete) {
+                    return;
+                }
+            }
+        }
+    }
+
+    CVImageBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!pixelBuffer) {
+        return;
+    }
+    IOSurfaceRef surface = CVPixelBufferGetIOSurface(pixelBuffer);
+    if (!surface) {
+        return;
+    }
+    if (IOSurfaceGetHeight(surface) < state->height || IOSurfaceGetWidth(surface) < state->width) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(state->callback_mutex);
+    if (state->stopped.load(std::memory_order_acquire) || !state->callback) {
+        return;
+    }
+    state->callback(state->ctx, surface);
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    (void)stream;
+    NSLog(@"MacSCCapturer: stream stopped with error: %@", error);
+}
+@end
+
+API_AVAILABLE(macos(13.0))
+static void RefreshSCCapturerFilter(const std::shared_ptr<MacSCCapturerState> &state) {
+    if (!state || state->stopped.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (state->refresh_in_flight.exchange(true)) {
+        state->refresh_pending.store(true);
+        return;
+    }
+    std::shared_ptr<MacSCCapturerState> capturedState = state;
+    dispatch_async(capturedState->control_queue, ^{
+        if (capturedState->stopped.load(std::memory_order_acquire)) {
+            capturedState->refresh_in_flight.store(false);
+            return;
+        }
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                   onScreenWindowsOnly:NO
+                                                     completionHandler:^(SCShareableContent *content, NSError *error) {
+            if (error || !content || capturedState->stopped.load(std::memory_order_acquire)) {
+                capturedState->refresh_in_flight.store(false);
+                return;
+            }
+            SCContentFilter *filter = BuildRustDeskSCContentFilter(content, capturedState->display_id);
+            SCStream *stream = nil;
+            {
+                std::lock_guard<std::mutex> streamLock(capturedState->stream_mutex);
+                if (!capturedState->stopped.load(std::memory_order_acquire) && capturedState->stream) {
+                    stream = [(SCStream *)capturedState->stream retain];
+                }
+            }
+            if (!filter || !stream) {
+                [stream release];
+                capturedState->refresh_in_flight.store(false);
+                return;
+            }
+            [stream updateContentFilter:filter completionHandler:^(NSError *updateErr) {
+                [stream release];
+                if (updateErr) {
+                    NSLog(@"MacSCCapturer: updateContentFilter failed: %@", updateErr);
+                }
+                capturedState->refresh_in_flight.store(false);
+                if (capturedState->refresh_pending.exchange(false) &&
+                    !capturedState->stopped.load(std::memory_order_acquire)) {
+                    RefreshSCCapturerFilter(capturedState);
+                }
+            }];
+        }];
+    });
+}
+
+static void OnLocalOverlayChangedNotification(
+    CFNotificationCenterRef center,
+    void *observer,
+    CFNotificationName name,
+    const void *object,
+    CFDictionaryRef userInfo
+) {
+    (void)center;
+    (void)name;
+    (void)object;
+    (void)userInfo;
+    if (@available(macOS 13.0, *)) {
+        std::shared_ptr<MacSCCapturerState> state;
+        {
+            std::lock_guard<std::mutex> lock(g_activeSCCapturersMutex);
+            auto it = g_activeSCCapturers.find(static_cast<MacSCCapturerState *>(observer));
+            if (it != g_activeSCCapturers.end()) {
+                state = it->second.lock();
+            }
+        }
+        if (!state || state->stopped.load(std::memory_order_acquire)) {
+            return;
+        }
+        RefreshSCCapturerFilter(state);
+        std::shared_ptr<MacSCCapturerState> delayedState = state;
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)),
+            delayedState->control_queue,
+            ^{
+                if (!delayedState->stopped.load(std::memory_order_acquire)) {
+                    RefreshSCCapturerFilter(delayedState);
+                }
+            }
+        );
+    }
+}
+
+#endif // RUSTDESK_HAS_SCREENCAPTUREKIT
+
+extern "C" void *MacSCCapturerCreate(
+    uint32_t display_id,
+    size_t width,
+    size_t height,
+    bool show_cursor,
+    int8_t queue_depth,
+    MacSCFrameCallback callback,
+    void *ctx
+) {
+#if defined(RUSTDESK_HAS_SCREENCAPTUREKIT)
+    if (@available(macOS 13.0, *)) {
+        if (!callback || width == 0 || height == 0) {
+            return NULL;
+        }
+        __block SCShareableContent *capturedContent = nil;
+        __block NSError *contentError = nil;
+        dispatch_semaphore_t contentSem = dispatch_semaphore_create(0);
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                   onScreenWindowsOnly:NO
+                                                     completionHandler:^(SCShareableContent *content, NSError *error) {
+            if (content) {
+                capturedContent = [content retain];
+            }
+            if (error) {
+                contentError = [error retain];
+            }
+            dispatch_semaphore_signal(contentSem);
+        }];
+        long waitRes = dispatch_semaphore_wait(
+            contentSem,
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC))
+        );
+        dispatch_release(contentSem);
+        if (waitRes != 0 || contentError != nil || capturedContent == nil) {
+            NSLog(@"MacSCCapturer: getShareableContent failed (timeout=%ld, err=%@)", waitRes, contentError);
+            [capturedContent release];
+            [contentError release];
+            return NULL;
+        }
+
+        SCContentFilter *filter = BuildRustDeskSCContentFilter(capturedContent, display_id);
+        [capturedContent release];
+        [contentError release];
+        if (!filter) {
+            NSLog(@"MacSCCapturer: display %u not found in SCShareableContent", (unsigned)display_id);
+            return NULL;
+        }
+
+        SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+        config.width = width;
+        config.height = height;
+        config.pixelFormat = kCVPixelFormatType_32BGRA;
+        config.showsCursor = show_cursor ? YES : NO;
+        config.scalesToFit = YES;
+        config.queueDepth = queue_depth > 0 ? queue_depth : 3;
+        config.minimumFrameInterval = CMTimeMake(1, 60);
+
+        auto state = std::make_shared<MacSCCapturerState>();
+        state->display_id = display_id;
+        state->width = width;
+        state->height = height;
+        state->callback = callback;
+        state->ctx = ctx;
+        state->sample_queue = dispatch_queue_create("com.carriez.rustdesk.sc.samples", DISPATCH_QUEUE_SERIAL);
+        state->control_queue = dispatch_queue_create("com.carriez.rustdesk.sc.control", DISPATCH_QUEUE_SERIAL);
+
+        RustDeskSCStreamOutput *delegate = [[RustDeskSCStreamOutput alloc] init];
+        delegate->_state = state;
+        SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:delegate];
+        [config release];
+
+        NSError *addErr = nil;
+        if (![stream addStreamOutput:delegate
+                                type:SCStreamOutputTypeScreen
+                  sampleHandlerQueue:state->sample_queue
+                               error:&addErr]) {
+            NSLog(@"MacSCCapturer: addStreamOutput failed: %@", addErr);
+            delegate->_state.reset();
+            [stream release];
+            [delegate release];
+            return NULL;
+        }
+
+        state->stream = stream;
+        state->delegate = delegate;
+
+        __block NSError *startErr = nil;
+        dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
+        [stream startCaptureWithCompletionHandler:^(NSError *error) {
+            if (error) {
+                startErr = [error retain];
+            }
+            dispatch_semaphore_signal(startSem);
+        }];
+        long startWait = dispatch_semaphore_wait(
+            startSem,
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC))
+        );
+        dispatch_release(startSem);
+        if (startWait != 0 || startErr != nil) {
+            NSLog(@"MacSCCapturer: startCapture failed (timeout=%ld, err=%@)", startWait, startErr);
+            [startErr release];
+            state->stopped.store(true);
+            delegate->_state.reset();
+            return NULL;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(g_activeSCCapturersMutex);
+            g_activeSCCapturers[state.get()] = state;
+        }
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDistributedCenter(),
+            state.get(),
+            OnLocalOverlayChangedNotification,
+            kRustDeskLocalOverlayChangedNotification,
+            NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately
+        );
+
+        std::shared_ptr<MacSCCapturerState> initialState = state;
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)),
+            initialState->control_queue,
+            ^{
+                if (!initialState->stopped.load(std::memory_order_acquire)) {
+                    RefreshSCCapturerFilter(initialState);
+                }
+            }
+        );
+
+        return new std::shared_ptr<MacSCCapturerState>(state);
+    }
+#else
+    (void)display_id;
+    (void)width;
+    (void)height;
+    (void)show_cursor;
+    (void)queue_depth;
+    (void)callback;
+    (void)ctx;
+#endif
+    return NULL;
+}
+
+extern "C" void MacSCCapturerDestroy(void *capturer) {
+#if defined(RUSTDESK_HAS_SCREENCAPTUREKIT)
+    if (!capturer) {
+        return;
+    }
+    if (@available(macOS 13.0, *)) {
+        auto *holder = static_cast<std::shared_ptr<MacSCCapturerState> *>(capturer);
+        std::shared_ptr<MacSCCapturerState> state = *holder;
+        delete holder;
+        if (!state) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_activeSCCapturersMutex);
+            g_activeSCCapturers.erase(state.get());
+        }
+        CFNotificationCenterRemoveObserver(
+            CFNotificationCenterGetDistributedCenter(),
+            state.get(),
+            kRustDeskLocalOverlayChangedNotification,
+            NULL
+        );
+        {
+            std::lock_guard<std::mutex> lock(state->callback_mutex);
+            state->stopped.store(true, std::memory_order_release);
+            state->callback = NULL;
+            state->ctx = NULL;
+        }
+        SCStream *stream = nil;
+        {
+            std::lock_guard<std::mutex> streamLock(state->stream_mutex);
+            if (state->delegate) {
+                ((RustDeskSCStreamOutput *)state->delegate)->_state.reset();
+            }
+            if (state->stream) {
+                stream = (SCStream *)state->stream;
+                state->stream = nil;
+            }
+        }
+        if (stream) {
+            dispatch_semaphore_t stopSem = dispatch_semaphore_create(0);
+            [stream stopCaptureWithCompletionHandler:^(NSError *error) {
+                (void)error;
+                dispatch_semaphore_signal(stopSem);
+            }];
+            dispatch_semaphore_wait(
+                stopSem,
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))
+            );
+            dispatch_release(stopSem);
+            [stream release];
+        }
+    }
+#else
+    (void)capturer;
+#endif
 }

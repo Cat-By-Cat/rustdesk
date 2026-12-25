@@ -2407,6 +2407,9 @@ impl Connection<'_> {
         } else if sub_service {
             if !wait_session_id_confirm {
                 self.try_sub_monitor_services();
+                if Config::get_option(keys::OPTION_AUTO_PRIVACY_MODE_ON_CONNECT) == "Y" {
+                    self.turn_on_privacy(String::new()).await;
+                }
             }
         }
         true
@@ -2700,6 +2703,28 @@ impl Connection<'_> {
                 "Auto login dropped, not at the logon or lock screen"
             );
             return;
+        }
+        #[cfg(windows)]
+        {
+            // Dismiss the Windows lock-screen curtain before typing credentials.
+            let mut wake_event = KeyEvent::new();
+            wake_event.mode = KeyboardMode::Legacy.into();
+            wake_event.press = true;
+            wake_event.set_control_key(ControlKey::Space);
+            self.input_key(wake_event, true);
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Gently wake a dimmed macOS lock-screen prompt without clicking menus.
+            let mut wake_event = KeyEvent::new();
+            wake_event.mode = KeyboardMode::Legacy.into();
+            wake_event.set_control_key(ControlKey::Shift);
+            wake_event.down = true;
+            self.input_key(wake_event.clone(), true);
+            wake_event.down = false;
+            self.input_key(wake_event, true);
+            tokio::time::sleep(Duration::from_millis(300)).await;
         }
         let mut key_event = KeyEvent::new();
         key_event.mode = KeyboardMode::Legacy.into();

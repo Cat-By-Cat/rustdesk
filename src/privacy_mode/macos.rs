@@ -1,8 +1,14 @@
 use super::{PrivacyMode, PrivacyModeState};
 use hbb_common::{anyhow::anyhow, ResultType};
+use std::ffi::CString;
 
 extern "C" {
     fn MacSetPrivacyMode(on: bool) -> bool;
+    fn MacSetPrivacyModeWithImage(
+        on: bool,
+        image_path: *const std::os::raw::c_char,
+        fit_mode: *const std::os::raw::c_char,
+    ) -> bool;
 }
 
 pub const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_macos";
@@ -41,7 +47,18 @@ impl PrivacyMode for PrivacyModeImpl {
         if self.check_on_conn_id(conn_id)? {
             return Ok(true);
         }
-        let success = unsafe { MacSetPrivacyMode(true) };
+        let success = if let Some((image_path, fit_mode)) =
+            super::custom_image::configured_custom_image()
+        {
+            match (CString::new(image_path), CString::new(fit_mode)) {
+                (Ok(c_path), Ok(c_fit)) => unsafe {
+                    MacSetPrivacyModeWithImage(true, c_path.as_ptr(), c_fit.as_ptr())
+                },
+                _ => unsafe { MacSetPrivacyMode(true) },
+            }
+        } else {
+            unsafe { MacSetPrivacyMode(true) }
+        };
         if !success {
             return Err(anyhow!("Failed to turn on privacy mode"));
         }

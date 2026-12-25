@@ -269,6 +269,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             .unwrap()
             .retain(|_, c| !(c.disconnected && c.peer_id == client.peer_id));
         CLIENTS.write().unwrap().insert(id, client.clone());
+        sync_controlled_indicator();
         self.ui_handler.add_connection(&client);
     }
 
@@ -315,6 +316,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             }
         }
 
+        sync_controlled_indicator();
         self.ui_handler.remove_connection(id, close);
     }
 
@@ -371,6 +373,24 @@ pub fn authorize(id: i32) {
         client.authorized = true;
         allow_err!(client.tx.send(Data::Authorize));
     };
+    sync_controlled_indicator();
+}
+
+fn sync_controlled_indicator() {
+    let active: Vec<(i32, String, String)> = CLIENTS
+        .read()
+        .unwrap()
+        .values()
+        .filter(|c| {
+            c.authorized
+                && !c.disconnected
+                && !c.is_file_transfer
+                && !c.is_terminal
+                && c.port_forward.is_empty()
+        })
+        .map(|c| (c.id, c.name.clone(), c.peer_id.clone()))
+        .collect();
+    crate::controlled_indicator::sync_controlled_clients(&active);
 }
 
 #[inline]

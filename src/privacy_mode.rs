@@ -14,6 +14,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub mod audio_mute;
+pub mod custom_image;
+#[cfg(windows)]
+pub mod win_custom_overlay;
 #[cfg(windows)]
 pub mod win_exclude_from_capture;
 #[cfg(windows)]
@@ -203,7 +207,9 @@ pub fn init() -> Option<ResultType<()>> {
 
 #[inline]
 pub fn clear() -> Option<()> {
-    Some(PRIVACY_MODE.lock().unwrap().as_mut()?.clear())
+    let res = Some(PRIVACY_MODE.lock().unwrap().as_mut()?.clear());
+    audio_mute::restore();
+    res
 }
 
 #[inline]
@@ -393,7 +399,11 @@ fn turn_on_privacy_sync(
     }
 
     // turn on privacy mode
-    Some(privacy_mode.turn_on_privacy(conn_id))
+    let res = privacy_mode.turn_on_privacy(conn_id);
+    if matches!(res, Ok(true)) {
+        audio_mute::mute_if_enabled();
+    }
+    Some(res)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -421,13 +431,15 @@ pub(crate) fn close_other_remote_connections_for_privacy(owner_id: i32) {
 
 #[inline]
 pub fn turn_off_privacy(conn_id: i32, state: Option<PrivacyModeState>) -> Option<ResultType<()>> {
-    Some(
-        PRIVACY_MODE
-            .lock()
-            .unwrap()
-            .as_mut()?
-            .turn_off_privacy(conn_id, state),
-    )
+    let res = PRIVACY_MODE
+        .lock()
+        .unwrap()
+        .as_mut()?
+        .turn_off_privacy(conn_id, state);
+    if res.is_ok() {
+        audio_mute::restore();
+    }
+    Some(res)
 }
 
 #[inline]
